@@ -1,0 +1,32 @@
+name: Smoke
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: link-resolver:ci
+      # No network: the smoke reaches no platform, and an engine that ignored
+      # the proxy could not either. The extractor list is private (a secret).
+      - name: Engine smoke
+        env:
+          SMOKE_EXTRACTORS: ${{ secrets.SMOKE_EXTRACTORS }}
+        run: |
+          test -n "$SMOKE_EXTRACTORS" || { echo "the SMOKE_EXTRACTORS secret is empty"; exit 1; }
+          docker run --rm --read-only --network none -e SMOKE_EXTRACTORS link-resolver:ci ./server smoke
+      - name: Driver tests
+        run: docker run --rm --read-only --network none -v "$PWD/engine:/t:ro" --entrypoint python3 link-resolver:ci -m unittest discover -s /t -p '*_test.py'

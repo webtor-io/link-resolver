@@ -1,0 +1,11 @@
+version: 2
+updates:
+  # The engine: a PR a week, merged by the owner after the smoke (about 0.5 h a week).
+  - package-ecosystem: pip
+    directory: /engine
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly

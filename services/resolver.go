@@ -25,6 +25,14 @@ const (
 	SlotsFlag         = "resolver-slots"
 )
 
+// engineFlag is the server's and the smoke's.
+var engineFlag = cli.StringFlag{
+	Name:   EngineFlag,
+	Usage:  "engine command, split at spaces",
+	Value:  "python3 -I /app/driver.py",
+	EnvVar: "RESOLVER_ENGINE",
+}
+
 func RegisterResolverFlags(f []cli.Flag) []cli.Flag {
 	return append(f,
 		cli.StringFlag{
@@ -32,12 +40,7 @@ func RegisterResolverFlags(f []cli.Flag) []cli.Flag {
 			Usage:  "clip platform list, re-read every 30s; clips are off without it",
 			EnvVar: "LINK_PLATFORMS_FILE",
 		},
-		cli.StringFlag{
-			Name:   EngineFlag,
-			Usage:  "engine command, split at spaces",
-			Value:  "python3 -I /app/driver.py",
-			EnvVar: "RESOLVER_ENGINE",
-		},
+		engineFlag,
 		cli.IntFlag{
 			Name:   SlotsFlag,
 			Usage:  "engine runs at once on this pod",
