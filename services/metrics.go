@@ -14,6 +14,48 @@ var grpcMetrics = grpcprom.NewServerMetrics(
 	),
 )
 
+const (
+	platformNone = "none" // the label of a call that matched no rule
+	rpcResolve   = "resolve"
+	rpcLocate    = "locate"
+)
+
+var (
+	extractTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "resolver_extract_total",
+		Help: "Resolve and Locate calls answered, by platform rule (none: no rule), rpc and outcome: ok, candidates or the refusal class",
+	}, []string{"platform", "rpc", "outcome"})
+	extractSeconds = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "resolver_extract_seconds",
+		Help:    "Duration of an answered Resolve or Locate call",
+		Buckets: []float64{.25, .5, 1, 2.5, 5, 10, 20, 30, 45},
+	}, []string{"platform", "rpc"})
+	breakerTrips = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "resolver_breaker_trips_total",
+		Help: "Times a platform's breaker opened on this pod after a call got rate_limited or refused",
+	}, []string{"platform"})
+	rejectedTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "resolver_rejected_total",
+		Help: "Calls turned away before the engine: resolver_busy (no slot or over the platform's rate) or platform_breaker",
+	}, []string{"platform", "reason"})
+)
+
+// initPlatformSeries makes the series of platform name 0 rather than absent.
+func initPlatformSeries(name string) {
+	for _, rpc := range []string{rpcResolve, rpcLocate} {
+		for _, o := range append([]string{outcomeOK, outcomeCandidates}, classes...) {
+			extractTotal.WithLabelValues(name, rpc, o)
+		}
+		extractSeconds.WithLabelValues(name, rpc)
+	}
+	breakerTrips.WithLabelValues(name)
+	rejectedTotal.WithLabelValues(name, reasonBusy)
+	rejectedTotal.WithLabelValues(name, reasonBreaker)
+}
+
 func init() {
-	prometheus.MustRegister(grpcMetrics)
+	prometheus.MustRegister(grpcMetrics, extractTotal, extractSeconds, breakerTrips, rejectedTotal)
+	extractTotal.WithLabelValues(platformNone, rpcResolve, classUnsupported)
+	extractTotal.WithLabelValues(platformNone, rpcResolve, classSigned)
+	extractTotal.WithLabelValues(platformNone, rpcLocate, classOff)
 }

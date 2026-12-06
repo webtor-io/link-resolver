@@ -328,18 +328,24 @@ func TestResolveByKey(t *testing.T) {
 	}
 }
 
-func TestResolveLocalWins(t *testing.T) {
-	var got int
-	f := &fakeRun{reply: func(_ context.Context, req engineRequest) engineReply {
+// metadataEngine asks its proxy for the cloud metadata address, keeps the
+// status in got and answers refused 403, as the engine would.
+func metadataEngine(got *int) *fakeRun {
+	return &fakeRun{reply: func(_ context.Context, req engineRequest) engineReply {
 		proxy, _ := url.Parse(req.Proxy)
 		c := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxy)}}
 		resp, err := c.Get("http://169.254.169.254/latest/meta-data/")
 		if err == nil {
-			got = resp.StatusCode
+			*got = resp.StatusCode
 			resp.Body.Close()
 		}
 		return engineReply{Class: classRefused, Status: 403, Exc: "HTTPError"}
 	}}
+}
+
+func TestResolveLocalWins(t *testing.T) {
+	var got int
+	f := metadataEngine(&got)
 	s, _ := testResolver(t, f, cdnFiles())
 	wantRefusal(t, resolve(t, s, &lrp.ResolveRequest{Url: "https://example.org/p/1"}), classLocal, 0)
 	if got != http.StatusForbidden {

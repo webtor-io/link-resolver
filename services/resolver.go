@@ -22,6 +22,7 @@ import (
 const (
 	PlatformsFileFlag = "link-platforms-file"
 	EngineFlag        = "engine"
+	SlotsFlag         = "resolver-slots"
 )
 
 func RegisterResolverFlags(f []cli.Flag) []cli.Flag {
@@ -37,6 +38,12 @@ func RegisterResolverFlags(f []cli.Flag) []cli.Flag {
 			Value:  "python3 -I /app/driver.py",
 			EnvVar: "RESOLVER_ENGINE",
 		},
+		cli.IntFlag{
+			Name:   SlotsFlag,
+			Usage:  "engine runs at once on this pod",
+			Value:  defaultSlots,
+			EnvVar: "RESOLVER_SLOTS",
+		},
 	)
 }
 
@@ -51,10 +58,16 @@ type Resolver struct {
 	run       func(context.Context, engineRequest) engineReply
 	dial      dialFunc
 	edges     *edgeClient
+	guard     *guard
 	now       func() time.Time
+	done      chan struct{}
 }
 
 func NewResolver(c *cli.Context) (*Resolver, error) {
+	slots := c.Int(SlotsFlag)
+	if slots < 1 {
+		return nil, errors.New("RESOLVER_SLOTS must be at least 1")
+	}
 	argv := strings.Fields(c.String(EngineFlag))
 	if len(argv) == 0 {
 		return nil, errors.New("the engine command is empty")
@@ -65,11 +78,77 @@ func NewResolver(c *cli.Context) (*Resolver, error) {
 	} else {
 		log.Infof("link platforms: %s, re-read every %v", path, platforms.Reload)
 	}
-	return newResolver(platforms.NewFile(path, nil), newEngine(argv).run, filteredDial), nil
+	s := newResolver(platforms.NewFile(path, nil), newEngine(argv).run, filteredDial)
+	s.guard = newGuard(slots, s.now)
+	return s, nil
 }
 
 func newResolver(pf *platforms.File, run func(context.Context, engineRequest) engineReply, dial dialFunc) *Resolver {
-	return &Resolver{platforms: pf, run: run, dial: dial, edges: newEdgeClient(dial), now: time.Now}
+	s := &Resolver{platforms: pf, run: run, dial: dial, edges: newEdgeClient(dial), now: time.Now, done: make(chan struct{})}
+	s.guard = newGuard(defaultSlots, s.now)
+	return s
+}
+
+// Serve keeps a 0 series of every enabled platform, read again every
+// platforms.Reload, until Close. Its first read logs the platform list.
+func (s *Resolver) Serve() error {
+	t := time.NewTicker(platforms.Reload)
+	defer t.Stop()
+	for {
+		s.syncSeries()
+		select {
+		case <-t.C:
+		case <-s.done:
+			return nil
+		}
+	}
+}
+
+func (s *Resolver) Close() { close(s.done) }
+
+// syncSeries inits the series of every enabled rule; a rule seen before
+// keeps its counts, since creating a series twice is a no-op.
+func (s *Resolver) syncSeries() {
+	for _, r := range s.platforms.Enabled() {
+		initPlatformSeries(r.Name)
+	}
+}
+
+// call is what a Resolve or Locate leaves in metrics and in its log line.
+type call struct {
+	rpc, plat string
+	id        string // the clip's link ID
+	exc       string // the engine's exception type
+}
+
+// admit lets the call reach the engine of plat, or turns it away with
+// RESOURCE_EXHAUSTED.
+func (s *Resolver) admit(plat string) (release func(), err error) {
+	release, reason, retry := s.guard.admit(plat)
+	if reason != "" {
+		rejectedTotal.WithLabelValues(plat, reason).Inc()
+		return nil, busyError(reason, retry)
+	}
+	return release, nil
+}
+
+// finish counts a call that got a reply and logs it in one line. A reply of
+// rate_limited or refused opens the platform's breaker.
+func (s *Resolver) finish(c *call, outcome string, start time.Time) {
+	if (outcome == classRateLimited || outcome == classRefused) && s.guard.trip(c.plat) {
+		breakerTrips.WithLabelValues(c.plat).Inc()
+	}
+	d := time.Since(start)
+	extractTotal.WithLabelValues(c.plat, c.rpc, outcome).Inc()
+	extractSeconds.WithLabelValues(c.plat, c.rpc).Observe(d.Seconds())
+	f := log.Fields{"platform": c.plat, "rpc": c.rpc, "outcome": outcome, "ms": d.Milliseconds()}
+	if c.id != "" {
+		f["id"] = c.id
+	}
+	if outcome == classBroken && c.exc != "" {
+		f["exc"] = c.exc
+	}
+	log.WithFields(f).Info("clip call finished")
 }
 
 // extract runs the engine on addr under rule, behind a proxy of its own. A
@@ -92,7 +171,26 @@ func (s *Resolver) extract(ctx context.Context, rule platforms.Rule, addr, fmtID
 	return r
 }
 
+// Resolve counts and logs each reply; an error (invalid, canceled, turned
+// away) is not an extraction.
 func (s *Resolver) Resolve(ctx context.Context, r *lrp.ResolveRequest) (*lrp.ResolveReply, error) {
+	start := time.Now()
+	c := &call{rpc: rpcResolve, plat: platformNone}
+	rep, err := s.resolve(ctx, r, c)
+	if err == nil {
+		outcome := rep.GetRefusal().GetClass()
+		switch {
+		case rep.GetClip() != nil:
+			outcome = outcomeOK
+		case rep.GetCandidates() != nil:
+			outcome = outcomeCandidates
+		}
+		s.finish(c, outcome, start)
+	}
+	return rep, err
+}
+
+func (s *Resolver) resolve(ctx context.Context, r *lrp.ResolveRequest, c *call) (*lrp.ResolveReply, error) {
 	switch {
 	case r.Pick != "" && !pickRe.MatchString(r.Pick):
 		return nil, status.Error(codes.InvalidArgument, "pick is not a position 0 to 19")
@@ -113,14 +211,21 @@ func (s *Resolver) Resolve(ctx context.Context, r *lrp.ResolveRequest) (*lrp.Res
 	if !ok {
 		return resolveRefusal(classUnsupported, 0), nil
 	}
+	c.plat = rule.Name
 	if secretPage(rule, norm) {
 		return resolveRefusal(classSigned, 0), nil
 	}
+	release, err := s.admit(rule.Name)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 
 	rep := s.extract(ctx, rule, norm, "")
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()
 	}
+	c.exc = rep.Exc
 	if rep.Class != "" {
 		return resolveRefusal(rep.Class, rep.Status), nil
 	}
@@ -164,14 +269,30 @@ func (s *Resolver) Resolve(ctx context.Context, r *lrp.ResolveRequest) (*lrp.Res
 	if class != "" {
 		return resolveRefusal(class, st), nil
 	}
-	clip, _, class := buildClip(rule.Name, clipPage(rule, e.WebpageURL, norm), e, keys[i], items[i], ed)
+	clip, id, class := buildClip(rule.Name, clipPage(rule, e.WebpageURL, norm), e, keys[i], items[i], ed)
 	if class != "" {
 		return resolveRefusal(class, 0), nil
 	}
+	c.id = id
 	return &lrp.ResolveReply{Result: &lrp.ResolveReply_Clip{Clip: clip}}, nil
 }
 
+// Locate counts and logs each reply, as Resolve does.
 func (s *Resolver) Locate(ctx context.Context, r *lrp.LocateRequest) (*lrp.LocateReply, error) {
+	start := time.Now()
+	c := &call{rpc: rpcLocate, plat: platformNone}
+	rep, err := s.locate(ctx, r, c)
+	if err == nil {
+		outcome := rep.GetRefusal().GetClass()
+		if rep.GetLocator() != nil {
+			outcome = outcomeOK
+		}
+		s.finish(c, outcome, start)
+	}
+	return rep, err
+}
+
+func (s *Resolver) locate(ctx context.Context, r *lrp.LocateRequest, c *call) (*lrp.LocateReply, error) {
 	switch {
 	case !links.ValidPlat(r.Plat):
 		return nil, status.Error(codes.InvalidArgument, "plat is not a platform name")
@@ -189,17 +310,27 @@ func (s *Resolver) Locate(ctx context.Context, r *lrp.LocateRequest) (*lrp.Locat
 	}
 	u, _ := url.Parse(r.Page)
 	rule, ok := s.platforms.Rule(r.Plat)
-	if !ok || !rule.Covers(u.Hostname()) {
+	if !ok {
+		return locateRefusal(classOff, 0), nil
+	}
+	c.plat = rule.Name
+	if !rule.Covers(u.Hostname()) {
 		return locateRefusal(classOff, 0), nil
 	}
 	if secretPage(rule, r.Page) {
 		return locateRefusal(classSigned, 0), nil
 	}
+	release, err := s.admit(rule.Name)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 
 	rep := s.extract(ctx, rule, r.Page, r.Fmt)
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()
 	}
+	c.exc = rep.Exc
 	if rep.Class != "" {
 		return locateRefusal(rep.Class, rep.Status), nil
 	}

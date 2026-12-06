@@ -24,6 +24,8 @@ func run(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
+	services = append(services, resolver)
+	defer resolver.Close()
 
 	// Setting GRPC
 	grpc := s.NewGRPC(c, resolver)

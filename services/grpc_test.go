@@ -59,10 +59,12 @@ func TestGRPCMethods(t *testing.T) {
 	}
 	defer conn.Close()
 
+	invalid := map[string]float64{}
 	for _, method := range []string{"Resolve", "Locate"} {
 		if v, ok := handled(t, method, "OK"); !ok || v != 0 {
 			t.Errorf("%s OK before any call: %v (present %v), want a 0 series", method, v, ok)
 		}
+		invalid[method], _ = handled(t, method, "InvalidArgument")
 	}
 	ctx := context.Background()
 	err = conn.Invoke(ctx, "/linkresolver.LinkResolver/Resolve", &lrp.ResolveRequest{}, &lrp.ResolveReply{})
@@ -74,8 +76,8 @@ func TestGRPCMethods(t *testing.T) {
 		t.Errorf("Locate: %v, want InvalidArgument", err)
 	}
 	for _, method := range []string{"Resolve", "Locate"} {
-		if v, _ := handled(t, method, "InvalidArgument"); v != 1 {
-			t.Errorf("%s InvalidArgument: %v, want 1", method, v)
+		if v, _ := handled(t, method, "InvalidArgument"); v-invalid[method] != 1 {
+			t.Errorf("%s InvalidArgument: +%v, want +1", method, v-invalid[method])
 		}
 	}
 }
