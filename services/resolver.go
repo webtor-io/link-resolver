@@ -139,13 +139,17 @@ func (s *Resolver) admit(plat string) (release func(), err error) {
 // once, and on its refusals only of refusedPages distinct pages (ruling S5).
 // Our filter's refusal is local by now; an edge's 403 or 429 never comes
 // here. It runs before the call's slot is released.
-func (s *Resolver) engineRefusal(plat, page, class string) {
+//
+// A page is the rule and the page's path, without scheme, host and query
+// (ruling R21): one post written another way is not another page.
+// ponytail: a platform whose post is in the query needs a key of its own.
+func (s *Resolver) engineRefusal(plat string, page *url.URL, class string) {
 	opened := false
 	switch class {
 	case classRateLimited:
 		opened = s.guard.trip(plat)
 	case classRefused:
-		opened = s.guard.refused(plat, page)
+		opened = s.guard.refused(plat, page.EscapedPath()) // the guard keeps pages per rule
 	}
 	if opened {
 		breakerTrips.WithLabelValues(plat).Inc()
@@ -243,7 +247,7 @@ func (s *Resolver) resolve(ctx context.Context, r *lrp.ResolveRequest, c *call) 
 	}
 	c.exc = rep.Exc
 	if rep.Class != "" {
-		s.engineRefusal(rule.Name, norm, rep.Class)
+		s.engineRefusal(rule.Name, u, rep.Class)
 		return resolveRefusal(rep.Class, rep.Status), nil
 	}
 	if n := len(rep.Entries); n == 0 || n > links.MaxClipItems {
@@ -349,7 +353,7 @@ func (s *Resolver) locate(ctx context.Context, r *lrp.LocateRequest, c *call) (*
 	}
 	c.exc = rep.Exc
 	if rep.Class != "" {
-		s.engineRefusal(rule.Name, r.Page, rep.Class)
+		s.engineRefusal(rule.Name, u, rep.Class)
 		return locateRefusal(rep.Class, rep.Status), nil
 	}
 	keys, items, ok := entryKeys(rule.Key, rep.Entries)

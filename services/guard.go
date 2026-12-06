@@ -37,7 +37,7 @@ type guard struct {
 	mu       sync.Mutex
 	limits   map[string]*rate.Limiter
 	open     map[string]time.Time            // until when a platform's breaker is open
-	refusals map[string]map[string]time.Time // platform → page → when the engine last refused it
+	refusals map[string]map[string]time.Time // platform → page path → when the engine last refused it
 }
 
 func newGuard(slots int, now func() time.Time) *guard {

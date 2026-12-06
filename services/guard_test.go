@@ -194,31 +194,36 @@ func TestBreaker(t *testing.T) { // ruling S5: rate_limited trips at once, refus
 // TestRefusedPages: the engine's 403 trips a platform only for refusedPages
 // distinct pages within refusedWindow, Resolve and Locate alike (ruling S5).
 func TestRefusedPages(t *testing.T) {
-	res := func(n int) func(*Resolver) error {
+	res := func(u string) func(*Resolver) error {
 		return func(s *Resolver) error {
-			_, err := s.Resolve(context.Background(), &lrp.ResolveRequest{Url: examplePage(n)})
+			_, err := s.Resolve(context.Background(), &lrp.ResolveRequest{Url: u})
 			return err
 		}
 	}
-	loc := func(n int) func(*Resolver) error {
+	loc := func(page string) func(*Resolver) error {
 		return func(s *Resolver) error {
 			r := exampleLocate()
-			r.Page = examplePage(n)
+			r.Page = page
 			_, err := s.Locate(context.Background(), r)
 			return err
 		}
 	}
+	p := examplePage
 	for _, tc := range []struct {
 		name  string
 		calls []func(*Resolver) error
 		every time.Duration
 		trips float64
 	}{
-		{"the same page 3 times", []func(*Resolver) error{res(1), res(1), res(1)}, time.Second, 0},
-		{"one page by Resolve and Locate", []func(*Resolver) error{res(1), loc(1), res(2)}, time.Second, 0},
-		{"3 pages within 60 s", []func(*Resolver) error{res(1), res(2), res(3)}, 29500 * time.Millisecond, 1},
-		{"3 pages, the third by Locate", []func(*Resolver) error{res(1), res(2), loc(3)}, time.Second, 1},
-		{"3 pages over 60 s", []func(*Resolver) error{res(1), res(2), res(3)}, 30 * time.Second, 0},
+		{"the same page 3 times", []func(*Resolver) error{res(p(1)), res(p(1)), res(p(1))}, time.Second, 0},
+		{"one page by Resolve and Locate", []func(*Resolver) error{res(p(1)), loc(p(1)), res(p(2))}, time.Second, 0},
+		// ruling R21: a page is the rule and the path, not scheme, host or query
+		{"one page on 3 hosts", []func(*Resolver) error{res(p(1)), res("https://www.example.org/p/1"), res("https://example.org/p/1")}, time.Second, 0},
+		{"one page with 3 queries", []func(*Resolver) error{res(p(1)), res(p(1) + "?s=20"), loc(p(1) + "?a=1")}, time.Second, 0},
+		{"one page over http and https", []func(*Resolver) error{res(p(1)), res("http://video.example.org/p/1"), res(p(2))}, time.Second, 0},
+		{"3 pages within 60 s", []func(*Resolver) error{res(p(1)), res(p(2)), res(p(3))}, 29500 * time.Millisecond, 1},
+		{"3 pages, the third by Locate", []func(*Resolver) error{res(p(1)), res(p(2)), loc(p(3))}, time.Second, 1},
+		{"3 pages over 60 s", []func(*Resolver) error{res(p(1)), res(p(2)), res(p(3))}, 30 * time.Second, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := answer(engineReply{Class: classRefused, Status: 403, Exc: "HTTPError"})
