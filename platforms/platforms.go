@@ -153,8 +153,9 @@ func (f *File) enabled() []Rule {
 }
 
 // load reads the file. A missing file is an empty list: a key removed from
-// the ConfigMap turns clips off. A read error or a file that is not
-// {"platforms":[...]} keeps the list read before, and says so on every read.
+// the ConfigMap turns clips off. A read error or a file that does not parse
+// into {"platforms":[...]} keeps the list read before, and says so on every
+// read; `null`, `{}` and `{"platforms":null}` parse, and are an empty list.
 // Info lines come only on a change: the file goes missing or reads other than
 // before.
 func (f *File) load() {

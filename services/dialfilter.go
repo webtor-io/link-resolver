@@ -20,7 +20,9 @@ type dialFunc = func(ctx context.Context, network, addr string) (net.Conn, error
 
 var errResolverAddress = errors.New("address refused: not a public address on port 80 or 443")
 
-// Copied from magnet2torrent bfc07d4 server/dialfilter.go:32-90.
+// Copied from magnet2torrent bfc07d4 server/dialfilter.go:32-90. The remark
+// in isLocalNetworkAddr that the hooks map what they cannot parse to the
+// zero address is m2t's: here resolverControl refuses such an address itself.
 
 // localPrefixes are the non-public ranges the netip predicates do not cover.
 // None is routed on the internet, so a route to one, if any, is a local one.
