@@ -12,6 +12,7 @@ func configure(app *cli.App) {
 	app.Flags = cs.RegisterPprofFlags(app.Flags)
 	app.Flags = cs.RegisterPromFlags(app.Flags)
 	app.Flags = s.RegisterGRPCFlags(app.Flags)
+	app.Flags = s.RegisterResolverFlags(app.Flags)
 	app.Action = run
 }
 

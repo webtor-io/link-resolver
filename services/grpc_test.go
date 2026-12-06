@@ -66,16 +66,16 @@ func TestGRPCMethods(t *testing.T) {
 	}
 	ctx := context.Background()
 	err = conn.Invoke(ctx, "/linkresolver.LinkResolver/Resolve", &lrp.ResolveRequest{}, &lrp.ResolveReply{})
-	if status.Code(err) != codes.Unimplemented {
-		t.Errorf("Resolve: %v, want Unimplemented", err)
+	if status.Code(err) != codes.InvalidArgument {
+		t.Errorf("Resolve: %v, want InvalidArgument", err)
 	}
 	err = conn.Invoke(ctx, "/linkresolver.LinkResolver/Locate", &lrp.LocateRequest{}, &lrp.LocateReply{})
-	if status.Code(err) != codes.Unimplemented {
-		t.Errorf("Locate: %v, want Unimplemented", err)
+	if status.Code(err) != codes.InvalidArgument {
+		t.Errorf("Locate: %v, want InvalidArgument", err)
 	}
 	for _, method := range []string{"Resolve", "Locate"} {
-		if v, _ := handled(t, method, "Unimplemented"); v != 1 {
-			t.Errorf("%s Unimplemented: %v, want 1", method, v)
+		if v, _ := handled(t, method, "InvalidArgument"); v != 1 {
+			t.Errorf("%s InvalidArgument: %v, want 1", method, v)
 		}
 	}
 }

@@ -1,15 +1,252 @@
 package services
 
 import (
+	"context"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/pkg/errors"
+	log "github.com/sirupsen/logrus"
 	"github.com/urfave/cli"
+	"github.com/webtor-io/link-resolver/platforms"
 	lrp "github.com/webtor-io/link-resolver/proto"
+	"github.com/webtor-io/torrent-store/links"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
-// Resolver answers Resolve and Locate.
+const (
+	PlatformsFileFlag = "link-platforms-file"
+	EngineFlag        = "engine"
+)
+
+func RegisterResolverFlags(f []cli.Flag) []cli.Flag {
+	return append(f,
+		cli.StringFlag{
+			Name:   PlatformsFileFlag,
+			Usage:  "clip platform list, re-read every 30s; clips are off without it",
+			EnvVar: "LINK_PLATFORMS_FILE",
+		},
+		cli.StringFlag{
+			Name:   EngineFlag,
+			Usage:  "engine command, split at spaces",
+			Value:  "python3 -I /app/driver.py",
+			EnvVar: "RESOLVER_ENGINE",
+		},
+	)
+}
+
+// pickRe is the position of a candidate of a set.
+var pickRe = regexp.MustCompile(`^(0|1?[0-9])$`)
+
+// Resolver answers Resolve and Locate. No address, page, key or locator of a
+// call reaches a log line or a status text.
 type Resolver struct {
 	lrp.UnimplementedLinkResolverServer
+	platforms *platforms.File // nil: no platform
+	run       func(context.Context, engineRequest) engineReply
+	dial      dialFunc
+	edges     *edgeClient
+	now       func() time.Time
 }
 
 func NewResolver(c *cli.Context) (*Resolver, error) {
-	return &Resolver{}, nil
+	argv := strings.Fields(c.String(EngineFlag))
+	if len(argv) == 0 {
+		return nil, errors.New("the engine command is empty")
+	}
+	path := c.String(PlatformsFileFlag)
+	if path == "" {
+		log.Info("link platforms: off, LINK_PLATFORMS_FILE is not set")
+	} else {
+		log.Infof("link platforms: %s, re-read every %v", path, platforms.Reload)
+	}
+	return newResolver(platforms.NewFile(path, nil), newEngine(argv).run, filteredDial), nil
+}
+
+func newResolver(pf *platforms.File, run func(context.Context, engineRequest) engineReply, dial dialFunc) *Resolver {
+	return &Resolver{platforms: pf, run: run, dial: dial, edges: newEdgeClient(dial), now: time.Now}
+}
+
+// extract runs the engine on addr under rule, behind a proxy of its own. A
+// refusal of our filter during the run answers local whatever the engine
+// made of it: the engine sees only the proxy's 403.
+func (s *Resolver) extract(ctx context.Context, rule platforms.Rule, addr, fmtID string) engineReply {
+	p, err := newRunProxy(s.dial)
+	if err != nil {
+		return engineReply{Class: classBroken, Exc: "proxy"}
+	}
+	defer p.Close()
+	ua := "honest"
+	if rule.UA == "default" {
+		ua = "default"
+	}
+	r := s.run(ctx, engineRequest{URL: addr, Extractors: rule.Extractors, UA: ua, Proxy: p.URL(), Fmt: fmtID})
+	if r.Class != "" && p.Refused() {
+		r.Class, r.Status = classLocal, 0
+	}
+	return r
+}
+
+func (s *Resolver) Resolve(ctx context.Context, r *lrp.ResolveRequest) (*lrp.ResolveReply, error) {
+	switch {
+	case r.Pick != "" && !pickRe.MatchString(r.Pick):
+		return nil, status.Error(codes.InvalidArgument, "pick is not a position 0 to 19")
+	case r.Pick != "" && r.Key != "":
+		return nil, status.Error(codes.InvalidArgument, "pick and key are exclusive")
+	case r.Key != "" && !validItem(r.Item):
+		return nil, status.Error(codes.InvalidArgument, "item is not 0 to 19")
+	}
+	norm, err := links.Normalize(r.Url)
+	if errors.Is(err, links.ErrSigned) {
+		return resolveRefusal(classSigned, 0), nil
+	}
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, "url is not an http(s) address with a host")
+	}
+	u, _ := url.Parse(norm)
+	rule, ok := s.platforms.Match(u.Hostname())
+	if !ok {
+		return resolveRefusal(classUnsupported, 0), nil
+	}
+	pathQuery := strings.TrimPrefix(norm, u.Scheme+"://"+u.Host)
+	for _, re := range rule.Secret {
+		if m, _ := regexp.MatchString(re, pathQuery); m {
+			return resolveRefusal(classSigned, 0), nil
+		}
+	}
+
+	rep := s.extract(ctx, rule, norm, "")
+	if err := ctx.Err(); err != nil {
+		return nil, status.FromContextError(err).Err()
+	}
+	if rep.Class != "" {
+		return resolveRefusal(rep.Class, rep.Status), nil
+	}
+	if n := len(rep.Entries); n == 0 || n > links.MaxClipItems {
+		return resolveRefusal(classUnsupported, 0), nil
+	}
+	keys, items, ok := entryKeys(rule.Key, rep.Entries)
+	if !ok {
+		return resolveRefusal(classBroken, 0), nil
+	}
+
+	i := -1
+	switch {
+	case r.Key != "":
+		i = entryOf(keys, items, r.Key, r.Item)
+	case r.Pick != "":
+		if n, _ := strconv.Atoi(r.Pick); n < len(rep.Entries) {
+			i = n
+		}
+	case len(rep.Entries) == 1:
+		i = 0
+	default:
+		cs := make([]*lrp.ClipCandidate, len(rep.Entries))
+		for j, e := range rep.Entries {
+			cs[j] = &lrp.ClipCandidate{Title: candidateTitle(e.Title), Duration: int32(e.Duration)}
+		}
+		return &lrp.ResolveReply{Result: &lrp.ResolveReply_Candidates{Candidates: &lrp.ClipCandidates{Items: cs}}}, nil
+	}
+	if i < 0 {
+		return resolveRefusal(classUnavailable, 0), nil
+	}
+
+	e := rep.Entries[i]
+	if class := formatClass(e); class != "" {
+		return resolveRefusal(class, 0), nil
+	}
+	ed, class, st := s.edges.read(ctx, e.URL, locatorHeaders(e.Headers), cleanCookie(e.Cookie))
+	if err := ctx.Err(); err != nil { // the edges answer a cancel as network
+		return nil, status.FromContextError(err).Err()
+	}
+	if class != "" {
+		return resolveRefusal(class, st), nil
+	}
+	clip, _, class := buildClip(rule.Name, clipPage(rule, e.WebpageURL, norm), e, keys[i], items[i], ed)
+	if class != "" {
+		return resolveRefusal(class, 0), nil
+	}
+	return &lrp.ResolveReply{Result: &lrp.ResolveReply_Clip{Clip: clip}}, nil
+}
+
+func (s *Resolver) Locate(ctx context.Context, r *lrp.LocateRequest) (*lrp.LocateReply, error) {
+	switch {
+	case !links.ValidPlat(r.Plat):
+		return nil, status.Error(codes.InvalidArgument, "plat is not a platform name")
+	case r.Key == "":
+		return nil, status.Error(codes.InvalidArgument, "key is empty")
+	case !fmtRe.MatchString(r.Fmt):
+		return nil, status.Error(codes.InvalidArgument, "fmt is not a format id")
+	case !strings.HasPrefix(r.Page, "https://"):
+		return nil, status.Error(codes.InvalidArgument, "page is not an https address")
+	case !validItem(r.Item):
+		return nil, status.Error(codes.InvalidArgument, "item is not 0 to 19")
+	}
+	if p, err := links.Normalize(r.Page); err != nil || p != r.Page {
+		return nil, status.Error(codes.InvalidArgument, "page is not in normal form")
+	}
+	u, _ := url.Parse(r.Page)
+	rule, ok := s.platforms.Rule(r.Plat)
+	if !ok || !rule.Covers(u.Hostname()) {
+		return locateRefusal(classOff, 0), nil
+	}
+
+	rep := s.extract(ctx, rule, r.Page, r.Fmt)
+	if err := ctx.Err(); err != nil {
+		return nil, status.FromContextError(err).Err()
+	}
+	if rep.Class != "" {
+		return locateRefusal(rep.Class, rep.Status), nil
+	}
+	keys, items, ok := entryKeys(rule.Key, rep.Entries)
+	if !ok {
+		return locateRefusal(classBroken, 0), nil
+	}
+	i := entryOf(keys, items, r.Key, r.Item)
+	if i < 0 {
+		return locateRefusal(classUnavailable, 0), nil
+	}
+	e := rep.Entries[i]
+	// The engine falls back to another format of the entry when fmt is gone.
+	if e.FormatID != r.Fmt || formatClass(e) != "" {
+		return locateRefusal(classNoFormat, 0), nil
+	}
+	return &lrp.LocateReply{Result: &lrp.LocateReply_Locator{Locator: &lrp.Locator{
+		Url: e.URL, Headers: locatorHeaders(e.Headers), Cookie: cleanCookie(e.Cookie)}}}, nil
+}
+
+func validItem(item int32) bool { return 0 <= item && item < links.MaxClipItems }
+
+// entryKeys are the keys of entries by the rule's key template and their
+// items; false when an entry lacks a field the template names.
+func entryKeys(template string, entries []engineEntry) (keys []string, items []int, ok bool) {
+	keys = make([]string, len(entries))
+	for i, e := range entries {
+		if keys[i], ok = clipKey(template, e); !ok {
+			return nil, nil, false
+		}
+	}
+	return keys, clipItems(keys), true
+}
+
+// entryOf is the position of the entry of (key, item), -1 when none.
+func entryOf(keys []string, items []int, key string, item int32) int {
+	for i := range keys {
+		if keys[i] == key && items[i] == int(item) {
+			return i
+		}
+	}
+	return -1
+}
+
+func resolveRefusal(class string, st int) *lrp.ResolveReply {
+	return &lrp.ResolveReply{Result: &lrp.ResolveReply_Refusal{Refusal: &lrp.Refusal{Class: class, Status: int32(st)}}}
+}
+
+func locateRefusal(class string, st int) *lrp.LocateReply {
+	return &lrp.LocateReply{Result: &lrp.LocateReply_Refusal{Refusal: &lrp.Refusal{Class: class, Status: int32(st)}}}
 }
