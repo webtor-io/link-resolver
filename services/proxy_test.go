@@ -161,9 +161,23 @@ func TestProxyAbsoluteForm(t *testing.T) {
 	}
 }
 
+// closedPort is a loopback address nothing listens on.
+func closedPort(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	return addr
+}
+
 func TestProxyRefuses(t *testing.T) {
 	upstream, hits := countingServer(t, func(w http.ResponseWriter, r *http.Request) {})
-	routes := map[string]string{"files.example.org:80": upstream.Listener.Addr().String()}
+	down := closedPort(t)
+	routes := map[string]string{"files.example.org:80": upstream.Listener.Addr().String(),
+		"down.example.org:443": down, "down.example.org:80": down}
 	for _, c := range []struct {
 		line    string
 		want    int
@@ -181,6 +195,10 @@ func TestProxyRefuses(t *testing.T) {
 		{"GET ftp://files.example.org/ HTTP/1.1", http.StatusForbidden, true},
 		{"GET /relative HTTP/1.1", http.StatusBadRequest, false},
 		{"CONNECT /relative HTTP/1.1", http.StatusBadRequest, false},
+		// A host that is down is the network's failure, not our filter's: a
+		// refusal here would turn every outage into local.
+		{"CONNECT down.example.org:443 HTTP/1.1", http.StatusBadGateway, false},
+		{"GET http://down.example.org/x HTTP/1.1", http.StatusBadGateway, false},
 	} {
 		dial, _ := routedDial(routes)
 		p := startProxy(t, dial)
