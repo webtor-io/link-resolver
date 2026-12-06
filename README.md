@@ -141,9 +141,9 @@ type name of the engine's exception) when `broken`.
   a sandbox: the process shares the pod's network, so a socket the engine
   opened on its own would bypass the proxy. Isolating it is the
   deployment's (a NetworkPolicy, where the cluster enforces one); the
-  smoke's proxy step guards each engine bump. The edges of a clip (two 64 KiB ranges) are read by the Go
-  process through the same address filter, and a cookie goes only over
-  https to the format's host.
+  smoke's proxy step guards each engine bump. The edges of a clip (two
+  64 KiB ranges) are read by the Go process through the same address
+  filter, and a cookie goes only over https to the format's host.
 - **Only the rule's extractors.** The engine loads only the extractors of the
   matched rule; `generic`, which would read any page, is refused in the list.
   `geo_bypass` is off.
