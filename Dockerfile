@@ -1,4 +1,5 @@
-FROM golang:latest AS build
+# A version, not latest: a new toolchain comes as a Dependabot PR.
+FROM golang:1.27 AS build
 WORKDIR /app
 COPY . .
 ENV GOOS=linux
