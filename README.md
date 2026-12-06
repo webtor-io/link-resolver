@@ -44,11 +44,11 @@ one caused the refusal, else 0.
 | `signed` | the path and query match a `secret` pattern of the rule; for `Resolve` also an address the store's `links.Normalize` calls signed | both | no |
 | `local` | our address filter (the engine's proxy or the edge reads) refused the address or port | both | no |
 | `rate_limited` | the platform's 429, or the extractor says "rate limit" | both | yes, at once |
-| `refused` | the platform's 401/403 during extraction | both | yes, for 3 distinct pages within a minute |
-| `network` | DNS, connection, TLS, a dropped transfer, the platform's or the CDN's 5xx, over 5 redirects; for `Locate` also a locator that is not https to a public host on 443 | both | no |
+| `refused` | the platform's 401/403 during extraction | both | yes, for 3 distinct pages within a minute; a page is the rule and the path, without scheme, host or query |
+| `network` | DNS, connection, TLS, a dropped transfer, the platform's or the CDN's 5xx, over 5 redirects; for `Locate` also a locator that is not https to a public host on 443 (`localhost`, `*.localhost`, a trailing dot or a numeric IPv4 form counts as not public) | both | no |
 | `timeout` | the engine's 30 s ceiling, a socket timeout or the 10 s of the edge reads | both | no |
 | `off` | `plat` is not in the list, or its rule is off | `Locate` | no |
-| `broken` | anything else: the extractor or the driver failed, an entry lacks a field of the key, or the clip failed `links.Verify` | both | no |
+| `broken` | anything else: the extractor or the driver failed, the driver answered a class outside this table, an entry lacks a field of the key, or the clip failed `links.Verify` | both | no |
 
 The breaker closes a platform on this pod for 15 minutes. It opens only on
 what the engine got from the platform: a 403 or 429 of a CDN edge read never
@@ -132,13 +132,18 @@ type name of the engine's exception) when `broken`.
 - **A process per call.** `python3 -I /app/driver.py` takes the request on
   stdin, never in its arguments, and answers one JSON line. Its environment
   is only `PATH`, `HOME=/nonexistent`, `LANG` and `YTDLP_NO_PLUGINS=1`;
-  its stderr is dropped, since the engine's messages carry the address. It is
-  killed after 30 s.
-- **A proxy per run.** The engine reaches the network only through a proxy
-  of its own run on `127.0.0.1`, which lets CONNECT and absolute-form
-  requests through only to public addresses on ports 80 and 443. The edges
-  of a clip (two 64 KiB ranges) are read by the Go process through the same
-  address filter, and a cookie goes only over https to the format's host.
+  its stderr is dropped, since the engine's messages carry the address. It
+  runs in a process group of its own, killed whole after 30 s, and caps its
+  own address space at 512 MiB, so a run that grows dies alone.
+- **A proxy per run.** yt-dlp is configured to use only a proxy of its own
+  run on `127.0.0.1`, which lets CONNECT and absolute-form requests through
+  only to public addresses on ports 80 and 443. This is configuration, not
+  a sandbox: the process shares the pod's network, so a socket the engine
+  opened on its own would bypass the proxy. Isolating it is the
+  deployment's (a NetworkPolicy, where the cluster enforces one); the
+  smoke's proxy step guards each engine bump. The edges of a clip (two 64 KiB ranges) are read by the Go
+  process through the same address filter, and a cookie goes only over
+  https to the format's host.
 - **Only the rule's extractors.** The engine loads only the extractors of the
   matched rule; `generic`, which would read any page, is refused in the list.
   `geo_bypass` is off.
@@ -169,8 +174,9 @@ docker run --rm --read-only --network none -e SMOKE_EXTRACTORS=<names> <image> .
 
 ## Engine update
 
-Dependabot opens a pull request a week for yt-dlp (`engine/`) and for the
-base image. The `Smoke` workflow builds the image on amd64 and arm64 and runs
+Dependabot opens a pull request a week for yt-dlp (`engine/`), for the Go
+build stage, and for the python base by digest only: its version stays the
+measured one. The `Smoke` workflow builds the image on amd64 and arm64 and runs
 the smoke and the driver tests in it without network; the extractor list is
 the repository secret `SMOKE_EXTRACTORS` (also a Dependabot secret). The
 owner merges after a green smoke. A platform that the engine no longer reads
