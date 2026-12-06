@@ -1,0 +1,90 @@
+syntax = "proto3";
+
+package linkresolver;
+
+option go_package = "github.com/webtor-io/link-resolver/proto;proto";
+
+// LinkResolver reads public posts of the platforms listed in LINK_PLATFORMS_FILE
+// with the engine. What the platform said is in the reply, never a gRPC error.
+// The only errors: RESOURCE_EXHAUSTED with ErrorInfo{domain: "link-resolver",
+// reason: "resolver_busy" | "platform_breaker", metadata: {"retry_after":
+// "<seconds>"}}, INVALID_ARGUMENT (a malformed request), CANCELLED, INTERNAL.
+// No address, page, key, locator or cookie is ever in a log line, a metric
+// label or a status text.
+service LinkResolver {
+  // Resolve reads the post at url and answers the clip, the clips of a set to
+  // pick from, or a refusal.
+  rpc Resolve (ResolveRequest) returns (ResolveReply) {}
+  // Locate extracts the post page again from this node's address and answers
+  // where file fmt of the clip (plat, key, item) is served right now.
+  rpc Locate (LocateRequest) returns (LocateReply) {}
+}
+
+message ResolveRequest {
+  string url = 1;  // links.Normalize form, http(s)
+  string pick = 2; // "" or "0".."19": the position of a candidate of a set
+  string key = 3;  // with item: the entry of this key (link:<ID>); never with pick
+  int32 item = 4;
+}
+
+// A clip: what rest-api writes into the descriptor (k: clip), field for field.
+message Clip {
+  string plat = 1;           // the rule's name
+  string key = 2;            // the media key by the rule's key template
+  int32 item = 3;            // 0, or the position in the set when two entries share a key
+  string page = 4;           // the canonical https address of the post, links.Normalize form
+  string fmt = 5;            // the engine's format_id, ^[A-Za-z0-9._:-]{1,64}$
+  int64 size = 6;            // the total of Content-Range
+  string type = 7;           // video/mp4 | video/x-m4v | video/quicktime | video/webm
+  string name = 8;           // one segment, at most 255 bytes, ends in .<ext of type>
+  string desc = 9;           // at most 300 runes of the description, "" when none
+  string etag = 10;          // a strong ETag as sent, quotes included; "" when weak, absent or over 256 bytes
+  string mtime = 11;         // Last-Modified as sent, when http.ParseTime takes it and it is at most 64 bytes
+  string fp = 12;            // sha256("wlfp1" | uint64 BE size | first 64 KiB | last 64 KiB), 64 hex
+  bool nostore = 13;         // Cache-Control: no-store or private
+  optional int64 maxage = 14; // s-maxage, else max-age, seconds; unset without either
+}
+
+message ClipCandidate {
+  string title = 1;    // at most 80 characters, URLs cut as in name (it goes to web-ui's job log)
+  int32 duration = 2;  // seconds, 0 when unknown
+}
+
+// 2..20 entries of a set, in the engine's order: items[i] is picked by pick "i".
+message ClipCandidates {
+  repeated ClipCandidate items = 1;
+}
+
+message Refusal {
+  string class = 1;  // §1.3
+  int32 status = 2;  // the platform's HTTP status when one caused it, else 0
+}
+
+message ResolveReply {
+  oneof result {
+    Clip clip = 1;
+    ClipCandidates candidates = 2;
+    Refusal refusal = 3;
+  }
+}
+
+message LocateRequest {
+  string plat = 1;
+  string page = 2;
+  string key = 3;
+  int32 item = 4;
+  string fmt = 5;
+}
+
+message Locator {
+  string url = 1;                  // https
+  map<string, string> headers = 2; // only User-Agent, Referer, Origin, Accept, Accept-Language, Sec-Fetch-Mode
+  string cookie = 3;               // the Cookie header value for url's host; "" when none
+}
+
+message LocateReply {
+  oneof result {
+    Locator locator = 1;
+    Refusal refusal = 2;
+  }
+}
