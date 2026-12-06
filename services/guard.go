@@ -20,23 +20,29 @@ const (
 	busyRetry     = 30
 	reasonBusy    = "resolver_busy"
 	reasonBreaker = "platform_breaker"
+
+	// Ruling S5: the engine's refusals trip a platform only for this many
+	// distinct pages within refusedWindow; one post's 403 never does.
+	refusedPages  = 3
+	refusedWindow = time.Minute
 )
 
 // guard keeps the engine runs of this pod within its slots, each platform
-// within its rate, and a platform that refused us closed for breakerWindow
-// (contract §1.3, §1.4).
+// within its rate, and a platform that limited or refused us closed for
+// breakerWindow (contract §1.3, §1.4, ruling S5).
 type guard struct {
 	now   func() time.Time
 	slots chan struct{}
 
-	mu     sync.Mutex
-	limits map[string]*rate.Limiter
-	open   map[string]time.Time // until when a platform's breaker is open
+	mu       sync.Mutex
+	limits   map[string]*rate.Limiter
+	open     map[string]time.Time            // until when a platform's breaker is open
+	refusals map[string]map[string]time.Time // platform → page → when the engine last refused it
 }
 
 func newGuard(slots int, now func() time.Time) *guard {
 	return &guard{now: now, slots: make(chan struct{}, slots),
-		limits: map[string]*rate.Limiter{}, open: map[string]time.Time{}}
+		limits: map[string]*rate.Limiter{}, open: map[string]time.Time{}, refusals: map[string]map[string]time.Time{}}
 }
 
 // admit takes a slot and a token of plat without waiting; release gives the
@@ -74,7 +80,31 @@ func (g *guard) admit(plat string) (release func(), reason string, retry int) {
 func (g *guard) trip(plat string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	return g.tripAt(plat, g.now())
+}
+
+// refused notes the engine's refusal of page and trips plat once
+// refusedPages distinct pages were refused within refusedWindow; true if
+// that opened it.
+func (g *guard) refused(plat, page string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	now := g.now()
+	pages := g.refusals[plat]
+	if pages == nil {
+		pages = map[string]time.Time{}
+		g.refusals[plat] = pages
+	}
+	pages[page] = now
+	for p, at := range pages {
+		if now.Sub(at) >= refusedWindow {
+			delete(pages, p)
+		}
+	}
+	return len(pages) >= refusedPages && g.tripAt(plat, now)
+}
+
+func (g *guard) tripAt(plat string, now time.Time) bool {
 	closed := !now.Before(g.open[plat])
 	g.open[plat] = now.Add(breakerWindow)
 	return closed

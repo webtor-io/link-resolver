@@ -32,7 +32,7 @@ var (
 	}, []string{"platform", "rpc"})
 	breakerTrips = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "resolver_breaker_trips_total",
-		Help: "Times a platform's breaker opened on this pod after a call got rate_limited or refused",
+		Help: "Times a platform's breaker opened on this pod: the engine got rate_limited, or refused for 3 distinct pages within a minute",
 	}, []string{"platform"})
 	rejectedTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "resolver_rejected_total",

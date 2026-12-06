@@ -2,7 +2,10 @@ package services
 
 import (
 	"context"
+	"fmt"
+	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -124,23 +127,41 @@ func TestPlatformRate(t *testing.T) {
 	}
 }
 
-func TestBreaker(t *testing.T) {
+// examplePage is the n-th page of rule example.
+func examplePage(n int) string { return fmt.Sprintf("https://video.example.org/p/%d", n) }
+
+func TestBreaker(t *testing.T) { // ruling S5: rate_limited trips at once, refused on refusedPages pages
 	for _, tc := range []struct {
 		class  string
 		status int
-	}{{classRefused, 403}, {classRateLimited, 429}} {
+		pages  int
+	}{{classRateLimited, 429, 1}, {classRefused, 403, refusedPages}} {
 		t.Run(tc.class, func(t *testing.T) {
 			f := answer(engineReply{Class: tc.class, Status: tc.status, Exc: "HTTPError"})
 			s, _ := testResolver(t, f, cdnFiles())
 			c := fixedClock(s)
-			at := c.t
 			trips := count(t, "resolver_breaker_trips_total", "platform", "example")
 			rejected := count(t, "resolver_rejected_total", "platform", "example", "reason", reasonBreaker)
-
-			wantRefusal(t, resolve(t, s, exampleResolve()), tc.class, int32(tc.status))
-			if d := count(t, "resolver_breaker_trips_total", "platform", "example") - trips; d != 1 {
-				t.Errorf("trips +%v, want +1", d)
+			// tripIt has the engine answer tc.pages distinct pages 29 s apart;
+			// the last one is the want-th trip.
+			tripIt := func(want float64) {
+				t.Helper()
+				for i := range tc.pages {
+					if i > 0 {
+						c.t = c.t.Add(29 * time.Second)
+					}
+					if d := count(t, "resolver_breaker_trips_total", "platform", "example") - trips; d != want-1 {
+						t.Errorf("trips +%v before page %d, want +%v", d, i, want-1)
+					}
+					wantRefusal(t, resolve(t, s, &lrp.ResolveRequest{Url: examplePage(i)}), tc.class, int32(tc.status))
+				}
+				if d := count(t, "resolver_breaker_trips_total", "platform", "example") - trips; d != want {
+					t.Errorf("trips +%v, want +%v", d, want)
+				}
 			}
+
+			tripIt(1)
+			at := c.t
 			for _, step := range []struct {
 				after time.Duration
 				retry string
@@ -151,38 +172,116 @@ func TestBreaker(t *testing.T) {
 				_, err = s.Locate(context.Background(), exampleLocate())
 				wantBusy(t, err, reasonBreaker, step.retry)
 			}
-			if n := len(f.requests()); n != 1 {
-				t.Errorf("engine runs %d while open, want 1", n)
+			if n := len(f.requests()); n != tc.pages {
+				t.Errorf("engine runs %d while open, want %d", n, tc.pages)
 			}
 			if d := count(t, "resolver_rejected_total", "platform", "example", "reason", reasonBreaker) - rejected; d != 4 {
 				t.Errorf("resolver_rejected_total{example,platform_breaker} +%v, want +4", d)
 			}
-			if _, err := s.Resolve(context.Background(), chanResolve()); err != nil || len(f.requests()) != 2 {
+			if _, err := s.Resolve(context.Background(), chanResolve()); err != nil || len(f.requests()) != tc.pages+1 {
 				t.Errorf("another platform while open: %v, engine runs %d", err, len(f.requests()))
 			}
 
 			c.t = at.Add(breakerWindow)
-			wantRefusal(t, resolve(t, s, exampleResolve()), tc.class, int32(tc.status))
-			if n := len(f.requests()); n != 3 {
-				t.Errorf("engine runs %d after the window, want 3", n)
-			}
-			if d := count(t, "resolver_breaker_trips_total", "platform", "example") - trips; d != 2 {
-				t.Errorf("trips +%v after the second trip, want +2", d)
+			tripIt(2)
+			if n := len(f.requests()); n != 2*tc.pages+1 {
+				t.Errorf("engine runs %d after the window, want %d", n, 2*tc.pages+1)
 			}
 		})
 	}
 }
 
+// TestRefusedPages: the engine's 403 trips a platform only for refusedPages
+// distinct pages within refusedWindow, Resolve and Locate alike (ruling S5).
+func TestRefusedPages(t *testing.T) {
+	res := func(n int) func(*Resolver) error {
+		return func(s *Resolver) error {
+			_, err := s.Resolve(context.Background(), &lrp.ResolveRequest{Url: examplePage(n)})
+			return err
+		}
+	}
+	loc := func(n int) func(*Resolver) error {
+		return func(s *Resolver) error {
+			r := exampleLocate()
+			r.Page = examplePage(n)
+			_, err := s.Locate(context.Background(), r)
+			return err
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		calls []func(*Resolver) error
+		every time.Duration
+		trips float64
+	}{
+		{"the same page 3 times", []func(*Resolver) error{res(1), res(1), res(1)}, time.Second, 0},
+		{"one page by Resolve and Locate", []func(*Resolver) error{res(1), loc(1), res(2)}, time.Second, 0},
+		{"3 pages within 60 s", []func(*Resolver) error{res(1), res(2), res(3)}, 29500 * time.Millisecond, 1},
+		{"3 pages, the third by Locate", []func(*Resolver) error{res(1), res(2), loc(3)}, time.Second, 1},
+		{"3 pages over 60 s", []func(*Resolver) error{res(1), res(2), res(3)}, 30 * time.Second, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := answer(engineReply{Class: classRefused, Status: 403, Exc: "HTTPError"})
+			s, _ := testResolver(t, f, cdnFiles())
+			c := fixedClock(s)
+			trips := count(t, "resolver_breaker_trips_total", "platform", "example")
+			for i, call := range tc.calls {
+				if i > 0 {
+					c.t = c.t.Add(tc.every)
+				}
+				if err := call(s); err != nil {
+					t.Fatalf("call %d: %v", i, err)
+				}
+			}
+			if d := count(t, "resolver_breaker_trips_total", "platform", "example") - trips; d != tc.trips {
+				t.Errorf("trips +%v, want +%v", d, tc.trips)
+			}
+			_, err := s.Resolve(context.Background(), exampleResolve())
+			if open := status.Code(err) == codes.ResourceExhausted; open != (tc.trips > 0) {
+				t.Errorf("next call: %v, want open %v", err, tc.trips > 0)
+			}
+		})
+	}
+}
+
+// TestEdgeRefusalDoesNotTrip: a CDN's 403 or 429 on the edge read answers
+// its class but trips nothing, however many pages (ruling S5).
+func TestEdgeRefusalDoesNotTrip(t *testing.T) {
+	for _, st := range []int{http.StatusForbidden, http.StatusTooManyRequests} {
+		t.Run(strconv.Itoa(st), func(t *testing.T) {
+			cdn := http.NewServeMux()
+			cdn.HandleFunc("/edge", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(st) })
+			f := answer(with(func(e *engineEntry) { e.URL = "https://cdn.example.net/edge" }))
+			s, _ := testResolver(t, f, cdn)
+			fixedClock(s)
+			trips := count(t, "resolver_breaker_trips_total", "platform", "example")
+			class := map[int]string{http.StatusForbidden: classRefused, http.StatusTooManyRequests: classRateLimited}[st]
+			for i := range refusedPages {
+				wantRefusal(t, resolve(t, s, &lrp.ResolveRequest{Url: examplePage(i)}), class, int32(st))
+			}
+			if d := count(t, "resolver_breaker_trips_total", "platform", "example") - trips; d != 0 {
+				t.Errorf("trips +%v, want 0", d)
+			}
+			resolve(t, s, exampleResolve())
+			if n := len(f.requests()); n != refusedPages+1 {
+				t.Errorf("engine runs %d, want %d", n, refusedPages+1)
+			}
+		})
+	}
+}
+
+// TestLocalDoesNotTrip: our filter's refusal is local, not the engine's 403,
+// so even refusedPages pages of it trip nothing.
 func TestLocalDoesNotTrip(t *testing.T) {
 	var got int
 	f := metadataEngine(&got)
 	s, _ := testResolver(t, f, cdnFiles())
 	trips := count(t, "resolver_breaker_trips_total", "platform", "example")
-	for range 2 {
-		wantRefusal(t, resolve(t, s, &lrp.ResolveRequest{Url: "https://example.org/p/1"}), classLocal, 0)
+	for i := range refusedPages + 1 {
+		wantRefusal(t, resolve(t, s, &lrp.ResolveRequest{Url: fmt.Sprintf("https://example.org/p/%d", i)}), classLocal, 0)
 	}
-	if n := len(f.requests()); n != 2 {
-		t.Errorf("engine runs %d, want 2", n)
+	if n := len(f.requests()); n != refusedPages+1 {
+		t.Errorf("engine runs %d, want %d", n, refusedPages+1)
 	}
 	if d := count(t, "resolver_breaker_trips_total", "platform", "example") - trips; d != 0 {
 		t.Errorf("trips +%v, want 0", d)

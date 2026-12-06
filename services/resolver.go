@@ -132,12 +132,25 @@ func (s *Resolver) admit(plat string) (release func(), err error) {
 	return release, nil
 }
 
-// finish counts a call that got a reply and logs it in one line. A reply of
-// rate_limited or refused opens the platform's breaker.
-func (s *Resolver) finish(c *call, outcome string, start time.Time) {
-	if (outcome == classRateLimited || outcome == classRefused) && s.guard.trip(c.plat) {
-		breakerTrips.WithLabelValues(c.plat).Inc()
+// engineRefusal opens plat's breaker on the platform's own rate limit at
+// once, and on its refusals only of refusedPages distinct pages (ruling S5).
+// Our filter's refusal is local by now; an edge's 403 or 429 never comes
+// here. It runs before the call's slot is released.
+func (s *Resolver) engineRefusal(plat, page, class string) {
+	opened := false
+	switch class {
+	case classRateLimited:
+		opened = s.guard.trip(plat)
+	case classRefused:
+		opened = s.guard.refused(plat, page)
 	}
+	if opened {
+		breakerTrips.WithLabelValues(plat).Inc()
+	}
+}
+
+// finish counts a call that got a reply and logs it in one line.
+func (s *Resolver) finish(c *call, outcome string, start time.Time) {
 	d := time.Since(start)
 	extractTotal.WithLabelValues(c.plat, c.rpc, outcome).Inc()
 	extractSeconds.WithLabelValues(c.plat, c.rpc).Observe(d.Seconds())
@@ -227,6 +240,7 @@ func (s *Resolver) resolve(ctx context.Context, r *lrp.ResolveRequest, c *call) 
 	}
 	c.exc = rep.Exc
 	if rep.Class != "" {
+		s.engineRefusal(rule.Name, norm, rep.Class)
 		return resolveRefusal(rep.Class, rep.Status), nil
 	}
 	if n := len(rep.Entries); n == 0 || n > links.MaxClipItems {
@@ -332,6 +346,7 @@ func (s *Resolver) locate(ctx context.Context, r *lrp.LocateRequest, c *call) (*
 	}
 	c.exc = rep.Exc
 	if rep.Class != "" {
+		s.engineRefusal(rule.Name, r.Page, rep.Class)
 		return locateRefusal(rep.Class, rep.Status), nil
 	}
 	keys, items, ok := entryKeys(rule.Key, rep.Entries)
