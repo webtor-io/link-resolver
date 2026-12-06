@@ -450,6 +450,19 @@ func TestLocateLocatorURL(t *testing.T) { // ruling S4; R2: a cookie only over h
 		{"https://cdn.example.net:8443/v.mp4", classNetwork},
 		{"https:///v.mp4", classNetwork},
 		{"://cdn.example.net/v.mp4", classNetwork},
+		// ruling R27: names that are this host or an IPv4 address in another form
+		{"https://localhost/v.mp4", classNetwork},
+		{"https://LocalHost/v.mp4", classNetwork},
+		{"https://cdn.localhost/v.mp4", classNetwork},
+		{"https://cdn.example.net./v.mp4", classNetwork},
+		{"https://127.0.0.1./v.mp4", classNetwork},
+		{"https://2130706433/v.mp4", classNetwork},
+		{"https://0x7f000001/v.mp4", classNetwork},
+		{"https://0X7F.1/v.mp4", classNetwork},
+		{"https://127.1/v.mp4", classNetwork},
+		{"https://0177.0.0.1/v.mp4", classNetwork},
+		{"https://192.0.2.1/v.mp4", ""},
+		{"https://v1.123.example.net/v.mp4", ""},
 	} {
 		t.Run(c.url, func(t *testing.T) {
 			s, _ := testResolver(t, answer(with(func(e *engineEntry) { e.URL = c.url })), cdnFiles())

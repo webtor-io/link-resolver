@@ -376,16 +376,25 @@ func (s *Resolver) locate(ctx context.Context, r *lrp.LocateRequest, c *call) (*
 
 func validItem(item int32) bool { return 0 <= item && item < links.MaxClipItems }
 
+// numericLabelRe matches a label an IPv4 parser reads as a number.
+var numericLabelRe = regexp.MustCompile(`^([0-9]+|0x[0-9a-f]*)$`)
+
 // publicHTTPS reports whether raw is an https address without credentials,
-// on port 443, whose host, when an IP literal, is public to the address
-// filter.
+// on port 443, whose host is an IP literal public to the address filter or
+// a name. A name that is this host or an IPv4 address in another form is
+// refused (ruling R27): localhost, *.localhost, a trailing dot, and a last
+// label that is a number (2130706433, 0x7f000001, 127.1).
 func publicHTTPS(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" || (u.Port() != "" && u.Port() != "443") {
 		return false
 	}
-	ip, err := netip.ParseAddr(u.Hostname())
-	return err != nil || !isLocalNetworkAddr(ip)
+	host := strings.ToLower(u.Hostname())
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return !isLocalNetworkAddr(ip)
+	}
+	last := host[strings.LastIndexByte(host, '.')+1:]
+	return host != "localhost" && !strings.HasSuffix(host, ".localhost") && last != "" && !numericLabelRe.MatchString(last)
 }
 
 // entryKeys are the keys of entries by the rule's key template and their
