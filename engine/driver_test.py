@@ -1,6 +1,8 @@
 import contextlib
 import io
 import json
+import resource
+import runpy
 import socket
 import sys
 import unittest
@@ -217,6 +219,14 @@ class DriverTest(unittest.TestCase):
         names = json.loads(run_main('{"op": "extractors"}')[0])['extractors']
         self.assertIn('generic', names)
         self.assertTrue(all(n == n.lower() for n in names))
+
+    def test_script_caps_memory(self):
+        # ruling R27: as a script the driver caps its address space
+        with mock.patch('resource.setrlimit') as setrlimit, \
+                mock.patch.object(sys, 'stdin', io.StringIO('{"op": "version"}')), \
+                mock.patch.object(sys, 'stdout', io.StringIO()), self.assertRaises(SystemExit):
+            runpy.run_path(driver.__file__, run_name='__main__')
+        setrlimit.assert_called_once_with(resource.RLIMIT_AS, (512 << 20, 512 << 20))
 
     def test_bad_input_is_broken(self):
         self.assertEqual(json.loads(run_main('not json')[0])['class'], 'broken')

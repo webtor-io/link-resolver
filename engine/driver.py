@@ -8,6 +8,10 @@ The text of an exception never leaves the driver: it carries the request
 address. A refusal is a class, the HTTP status and the type name of the root
 cause, nothing more.
 
+As a script the driver first caps its own address space at MEMORY_LIMIT, so
+a run that grows dies alone, not the container with the server and the other
+runs (ruling R27).
+
 yt-dlp 2026.12.06 behaviour this file relies on:
 - allowed_extractors are matched with re.fullmatch without case and a leading
   '-' excludes (YoutubeDL.py:928-943, utils/_utils.py:5287-5314), so names
@@ -26,6 +30,7 @@ yt-dlp 2026.12.06 behaviour this file relies on:
 """
 import json
 import re
+import resource
 import ssl
 import sys
 
@@ -36,6 +41,7 @@ from yt_dlp.utils import GeoRestrictedError, UnsupportedError
 HONEST_UA = 'Webtor/1 (+https://webtor.io)'
 SELECTOR = "best[protocol=https][ext~='^(mp4|m4v|mov|webm)$']"
 FORMAT_SORT = ['vcodec:h264', 'res']
+MEMORY_LIMIT = 512 << 20
 
 HTTP_CLASSES = {429: 'rate_limited', 401: 'refused', 403: 'refused', 404: 'unavailable', 410: 'unavailable'}
 
@@ -189,4 +195,6 @@ def main() -> int:
 
 
 if __name__ == '__main__':
+    # Where the limit cannot be set the driver fails, and the call is broken.
+    resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT, MEMORY_LIMIT))
     sys.exit(main())
