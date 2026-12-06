@@ -193,6 +193,18 @@ func TestRuleValidation(t *testing.T) {
 	if _, ok := f.Match("example.org"); !ok {
 		t.Error("an unknown field skips the rule")
 	}
+
+	// Ruling R8: an extractor name may hold a dot.
+	f, _, _ = open(t, list(with(t, "extractors", []string{"vm.examplevideo"})))
+	hook.Reset()
+	if _, ok := f.Match("example.org"); !ok {
+		t.Errorf("a dotted extractor skips the rule: %q", lines(hook))
+	}
+	for _, e := range hook.AllEntries() {
+		if e.Level == log.WarnLevel {
+			t.Errorf("a dotted extractor warns: %q", lines(hook))
+		}
+	}
 }
 
 func mustJSON(t *testing.T, v any) string {
