@@ -109,6 +109,10 @@ def classify(exc: BaseException) -> tuple[str, int, str]:
             return 'geo', status, root
         if isinstance(n, HTTPError) and n.status in HTTP_CLASSES:
             return HTTP_CLASSES[n.status], status, root
+        if isinstance(n, HTTPError) and n.status >= 500:
+            # a platform outage, transient as the CDN's 5xx (ruling R4); the
+            # text pass would read "Service Unavailable" as a removed post
+            return 'network', status, root
         if isinstance(n, TransportError):
             timeout = any(isinstance(m, TimeoutError) for m in nodes[i:])
             return ('timeout' if timeout else 'network'), status, root

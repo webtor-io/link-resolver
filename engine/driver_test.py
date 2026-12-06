@@ -132,7 +132,11 @@ class DriverTest(unittest.TestCase):
             (wrapped(http(403)), ('refused', 403)),
             (wrapped(http(404)), ('unavailable', 404)),
             (wrapped(http(410)), ('unavailable', 410)),
-            (wrapped(http(500), 'x'), ('broken', 500)),
+            # a platform 5xx is an outage, not a removed post
+            (wrapped(http(500), 'x'), ('network', 500)),
+            (wrapped(http(503), 'Unable to download webpage: HTTP Error 503: Service Unavailable'), ('network', 503)),
+            # an unmapped 4xx leaves the extractor's own text to the markers
+            (wrapped(http(400), 'Sign in to confirm you are not a bot'), ('login', 400)),
             (wrapped(TransportError(cause=TimeoutError())), ('timeout', 0)),
             (wrapped(TransportError(cause=ConnectionResetError())), ('network', 0)),
             (wrapped(ProxyError(cause=OSError())), ('network', 0)),
