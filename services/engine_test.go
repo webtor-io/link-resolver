@@ -45,6 +45,8 @@ func TestFakeDriver(t *testing.T) {
 		fmt.Println("not json")
 	case "exit":
 		os.Exit(3)
+	case "unknown":
+		reply(engineReply{Class: "remved", Status: 404})
 	case "big":
 		_, _ = os.Stdout.Write(bytes.Repeat([]byte("x"), 2<<20))
 	case "noisy":
@@ -118,7 +120,7 @@ func TestEngineParentCancel(t *testing.T) {
 }
 
 func TestEngineBroken(t *testing.T) {
-	for mode, exc := range map[string]string{"garbage": "driver", "exit": "driver", "big": "output"} {
+	for mode, exc := range map[string]string{"garbage": "driver", "exit": "driver", "big": "output", "unknown": "class"} {
 		t.Run(mode, func(t *testing.T) {
 			r := fakeEngine(mode).run(context.Background(), testEngineRequest)
 			if r.Class != classBroken || r.Exc != exc {

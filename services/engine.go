@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os/exec"
+	"slices"
 	"time"
 
 	"github.com/pkg/errors"
@@ -104,6 +105,11 @@ func (e *engine) run(ctx context.Context, req engineRequest) engineReply {
 	var r engineReply
 	if err := json.Unmarshal(line, &r); err != nil {
 		return engineReply{Class: classBroken, Exc: "driver"}
+	}
+	// A class outside the vocabulary would reach the callers and a metric
+	// label unmapped.
+	if r.Class != "" && !slices.Contains(classes, r.Class) {
+		return engineReply{Class: classBroken, Exc: "class"}
 	}
 	return r
 }
