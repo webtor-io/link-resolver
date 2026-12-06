@@ -7,8 +7,12 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -40,6 +44,12 @@ func TestFakeDriver(t *testing.T) {
 		slices.Sort(names)
 		reply(engineReply{Extractors: names})
 	case "sleep":
+		time.Sleep(time.Minute)
+	case "spawn": // a process of its own, whose pid goes to the file req.URL names
+		c := exec.Command(os.Args[0], "-test.run=^TestFakeDriver$", "--", "sleep")
+		if c.Start() == nil {
+			_ = os.WriteFile(req.URL, []byte(strconv.Itoa(c.Process.Pid)), 0o600)
+		}
 		time.Sleep(time.Minute)
 	case "garbage":
 		fmt.Println("not json")
@@ -103,6 +113,32 @@ func TestEngineCeiling(t *testing.T) {
 	}
 	if r.Class != classTimeout {
 		t.Errorf("reply %+v, want class %q", r, classTimeout)
+	}
+}
+
+// TestEngineCeilingKillsGroup: past the ceiling a process the engine spawned
+// dies with it (ruling R27).
+func TestEngineCeilingKillsGroup(t *testing.T) {
+	e := fakeEngine("spawn")
+	e.timeout = time.Second
+	req := testEngineRequest
+	req.URL = filepath.Join(t.TempDir(), "pid")
+	if r := e.run(context.Background(), req); r.Class != classTimeout {
+		t.Fatalf("reply %+v, want class %q", r, classTimeout)
+	}
+	b, err := os.ReadFile(req.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(string(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Fatal("the engine's child outlived the ceiling")
+		}
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os/exec"
 	"slices"
+	"syscall"
 	"time"
 
 	"github.com/pkg/errors"
@@ -82,6 +83,10 @@ func (e *engine) run(ctx context.Context, req engineRequest) engineReply {
 	cctx, cancel := context.WithTimeout(ctx, e.timeout)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, e.argv[0], e.argv[1:]...)
+	// A group of its own, killed whole past the ceiling: a process the engine
+	// spawned does not outlive it (ruling R27).
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.Env = engineEnv
 	cmd.Stdin = bytes.NewReader(in)
 	out := &cappedBuffer{}
