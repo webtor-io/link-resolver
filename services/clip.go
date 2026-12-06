@@ -135,11 +135,29 @@ func clipItems(keys []string) []int {
 	return items
 }
 
+// secretPage reports whether addr, an address in normal form, is a secret
+// page of rule: its path and query match a pattern of rule.Secret (ruling
+// S3). What does not parse or compile counts as secret.
+func secretPage(rule platforms.Rule, addr string) bool {
+	u, err := url.Parse(addr)
+	if err != nil {
+		return true
+	}
+	pathQuery := strings.TrimPrefix(addr, u.Scheme+"://"+u.Host)
+	for _, re := range rule.Secret {
+		if m, err := regexp.MatchString(re, pathQuery); m || err != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // clipPage is the entry's page when it is an https address on a host of the
-// rule; else the request's, over https, as links.Verify asks of a clip's
-// page (Review Focus 3: an embedded clip of another site, or http).
+// rule and not a secret page of it; else the request's, over https, as
+// links.Verify asks of a clip's page (Review Focus 3: an embedded clip of
+// another site, or http).
 func clipPage(rule platforms.Rule, webpageURL, requestNorm string) string {
-	if p, err := links.Normalize(webpageURL); err == nil && strings.HasPrefix(p, "https://") {
+	if p, err := links.Normalize(webpageURL); err == nil && strings.HasPrefix(p, "https://") && !secretPage(rule, p) {
 		if u, err := url.Parse(p); err == nil && rule.Covers(u.Hostname()) {
 			return p
 		}

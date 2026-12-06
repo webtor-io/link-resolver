@@ -412,6 +412,7 @@ func TestLocate(t *testing.T) {
 		{name: "no such platform", req: req(func(r *lrp.LocateRequest) { r.Plat = "nope" }), class: classOff, noEngine: true},
 		{name: "rule off", req: req(func(r *lrp.LocateRequest) { r.Plat = "dark"; r.Page = "https://thp.test/p/1" }), class: classOff, noEngine: true},
 		{name: "page off the rule", req: req(func(r *lrp.LocateRequest) { r.Page = "https://example.net/p/1" }), class: classOff, noEngine: true},
+		{name: "secret page", req: req(func(r *lrp.LocateRequest) { r.Page = "https://video.example.org/c/1" }), class: classSigned, noEngine: true}, // ruling S3
 		{name: "other format", req: req(nil), reply: with(func(e *engineEntry) { e.FormatID = "hd" }), class: classNoFormat},
 		{name: "a stream format", req: req(nil), reply: with(func(e *engineEntry) { e.Protocol = "m3u8_native" }), class: classNoFormat},
 		{name: "other entry", req: req(nil), reply: with(func(e *engineEntry) { e.ID = "zzz" }), class: classUnavailable},
@@ -427,6 +428,50 @@ func TestLocate(t *testing.T) {
 				t.Errorf("engine called %v", f.requests())
 			}
 		})
+	}
+}
+
+func TestLocateLocatorURL(t *testing.T) { // ruling S4; R2: a cookie only over https
+	for _, c := range []struct{ url, class string }{
+		{"https://cdn.example.net:443/v.mp4", ""},
+		{"http://cdn.example.net/v.mp4", classNetwork},
+		{"https://u:p@cdn.example.net/v.mp4", classNetwork},
+		{"https://127.0.0.1/v.mp4", classNetwork},
+		{"https://10.0.0.1/v.mp4", classNetwork},
+		{"https://169.254.169.254/v.mp4", classNetwork},
+		{"https://[::1]/v.mp4", classNetwork},
+		{"https://[::ffff:10.0.0.1]/v.mp4", classNetwork},
+		{"https://cdn.example.net:8443/v.mp4", classNetwork},
+		{"https:///v.mp4", classNetwork},
+		{"://cdn.example.net/v.mp4", classNetwork},
+	} {
+		t.Run(c.url, func(t *testing.T) {
+			s, _ := testResolver(t, answer(with(func(e *engineEntry) { e.URL = c.url })), cdnFiles())
+			r := locate(t, s, &lrp.LocateRequest{Plat: "example", Page: "https://video.example.org/p/abc123", Key: "abc123", Fmt: "http-720p"})
+			if c.class != "" {
+				wantRefusal(t, r, c.class, 0)
+			} else if l := r.GetLocator(); l.GetUrl() != c.url || l.GetCookie() != "s=1" {
+				t.Errorf("reply %v, want the locator with its cookie", r)
+			}
+		})
+	}
+}
+
+func TestSecretPageFailsClosed(t *testing.T) {
+	rule := platforms.Rule{Secret: []string{"^/c/"}}
+	if !secretPage(platforms.Rule{Secret: []string{"("}}, "https://example.org/p/1") || !secretPage(rule, "://example.org/p/1") {
+		t.Error("a pattern that does not compile, or an address that does not parse, is not secret")
+	}
+	if secretPage(rule, "https://example.org/p/1?c=/c/") || !secretPage(rule, "https://example.org/c/1") {
+		t.Error("the pattern is not matched against path and query")
+	}
+}
+
+func TestResolveSecretWebpage(t *testing.T) { // ruling S3: the engine's page is not the clip's when secret
+	s, _ := testResolver(t, answer(with(func(e *engineEntry) { e.WebpageURL = "https://video.example.org/c/9" })), cdnFiles())
+	const u = "https://video.example.org/p/abc123"
+	if p := resolve(t, s, &lrp.ResolveRequest{Url: u}).GetClip().GetPage(); p != u {
+		t.Errorf("clip page %q, want %q", p, u)
 	}
 }
 

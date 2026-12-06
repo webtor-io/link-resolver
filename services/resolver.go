@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -112,11 +113,8 @@ func (s *Resolver) Resolve(ctx context.Context, r *lrp.ResolveRequest) (*lrp.Res
 	if !ok {
 		return resolveRefusal(classUnsupported, 0), nil
 	}
-	pathQuery := strings.TrimPrefix(norm, u.Scheme+"://"+u.Host)
-	for _, re := range rule.Secret {
-		if m, _ := regexp.MatchString(re, pathQuery); m {
-			return resolveRefusal(classSigned, 0), nil
-		}
+	if secretPage(rule, norm) {
+		return resolveRefusal(classSigned, 0), nil
 	}
 
 	rep := s.extract(ctx, rule, norm, "")
@@ -194,6 +192,9 @@ func (s *Resolver) Locate(ctx context.Context, r *lrp.LocateRequest) (*lrp.Locat
 	if !ok || !rule.Covers(u.Hostname()) {
 		return locateRefusal(classOff, 0), nil
 	}
+	if secretPage(rule, r.Page) {
+		return locateRefusal(classSigned, 0), nil
+	}
 
 	rep := s.extract(ctx, rule, r.Page, r.Fmt)
 	if err := ctx.Err(); err != nil {
@@ -215,11 +216,28 @@ func (s *Resolver) Locate(ctx context.Context, r *lrp.LocateRequest) (*lrp.Locat
 	if e.FormatID != r.Fmt || formatClass(e) != "" {
 		return locateRefusal(classNoFormat, 0), nil
 	}
+	// Ruling S4: link-seeder's dial filter enforces; this is our own check.
+	// Only an https locator leaves, so its cookie never goes over http (R2).
+	if !publicHTTPS(e.URL) {
+		return locateRefusal(classNetwork, 0), nil
+	}
 	return &lrp.LocateReply{Result: &lrp.LocateReply_Locator{Locator: &lrp.Locator{
 		Url: e.URL, Headers: locatorHeaders(e.Headers), Cookie: cleanCookie(e.Cookie)}}}, nil
 }
 
 func validItem(item int32) bool { return 0 <= item && item < links.MaxClipItems }
+
+// publicHTTPS reports whether raw is an https address without credentials,
+// on port 443, whose host, when an IP literal, is public to the address
+// filter.
+func publicHTTPS(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" || (u.Port() != "" && u.Port() != "443") {
+		return false
+	}
+	ip, err := netip.ParseAddr(u.Hostname())
+	return err != nil || !isLocalNetworkAddr(ip)
+}
 
 // entryKeys are the keys of entries by the rule's key template and their
 // items; false when an entry lacks a field the template names.
