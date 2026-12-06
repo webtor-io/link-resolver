@@ -1,0 +1,225 @@
+import contextlib
+import io
+import json
+import socket
+import sys
+import unittest
+from unittest import mock
+
+import yt_dlp
+from yt_dlp.networking.common import Response
+from yt_dlp.networking.exceptions import HTTPError, ProxyError, TransportError
+from yt_dlp.utils import DownloadError, ExtractorError, GeoRestrictedError, UnsupportedError
+
+import driver
+
+REQ = {'url': 'https://video.example.org/p/1', 'extractors': ['examplevideo'], 'ua': 'honest',
+       'proxy': 'http://127.0.0.1:9', 'fmt': ''}
+
+
+class FakeJar:
+    def get_cookie_header(self, url):
+        if not url:
+            raise ValueError('unknown url type')  # as the engine's jar
+        return 'sid=1'
+
+
+class FakeYDL:
+    cookiejar = FakeJar()
+
+    def __init__(self, info, noise=False):
+        self.info, self.noise = info, noise
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def extract_info(self, url, download=True):
+        assert download is False
+        if self.noise:
+            print('noise')
+        return self.info
+
+
+def fake(info, noise=False):
+    return mock.patch.object(driver.yt_dlp, 'YoutubeDL', lambda params: FakeYDL(info, noise))
+
+
+def wrapped(root, msg='x'):
+    """DownloadError over ExtractorError(msg, cause=root), as YoutubeDL raises them."""
+    try:
+        try:
+            raise root
+        except BaseException as r:
+            raise ExtractorError(msg, cause=r)
+    except ExtractorError as ee:
+        return DownloadError('ERROR: ' + str(ee), sys.exc_info())
+
+
+def text(msg):
+    try:
+        raise ExtractorError(msg, expected=True)
+    except ExtractorError as ee:
+        return DownloadError('ERROR: ' + str(ee), sys.exc_info())
+
+
+def http(status):
+    return HTTPError(Response(io.BytesIO(), 'https://example.org/', {}, status=status))
+
+
+def closed_port():
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        return s.getsockname()[1]
+
+
+def run_main(stdin):
+    out, err = io.StringIO(), io.StringIO()
+    with mock.patch.object(sys, 'stdin', io.StringIO(stdin)), \
+            mock.patch.object(sys, 'stdout', out), mock.patch.object(sys, 'stderr', err):
+        driver.main()
+    return out.getvalue(), err.getvalue()
+
+
+def quiet_extract(req):
+    with contextlib.redirect_stderr(io.StringIO()):
+        return driver.extract(req)
+
+
+class DriverTest(unittest.TestCase):
+    def test_resolve_params(self):
+        p = driver.params(REQ)
+        self.assertEqual(p, {
+            'skip_download': True, 'noplaylist': True, 'playlist_items': '1-21', 'cachedir': False,
+            'socket_timeout': 10, 'geo_bypass': False, 'allowed_extractors': ['examplevideo'],
+            'proxy': 'http://127.0.0.1:9', 'quiet': True, 'no_warnings': True, 'noprogress': True,
+            'format_sort': ['vcodec:h264', 'res'], 'format': driver.SELECTOR,
+            'http_headers': {'User-Agent': 'Webtor/1 (+https://webtor.io)'},
+        })
+        self.assertEqual(driver.SELECTOR, "best[protocol=https][ext~='^(mp4|m4v|mov|webm)$']")
+        self.assertNotIn('playlistend', p)
+
+    def test_default_ua(self):
+        self.assertNotIn('http_headers', driver.params({**REQ, 'ua': 'default'}))
+        # anything but "default" is the honest UA
+        self.assertEqual(driver.params({**REQ, 'ua': ''})['http_headers'], {'User-Agent': driver.HONEST_UA})
+
+    def test_locate_selector_keeps_other_entries(self):
+        sel = driver.params({**REQ, 'fmt': 'hd'})['format']
+        self.assertEqual(sel({'formats': [{'format_id': 'sd'}, {'format_id': 'hd'}]}), [{'format_id': 'hd'}])
+        self.assertEqual(sel({'formats': [{'format_id': 'sd'}]}), [{'format_id': 'sd'}])
+        self.assertEqual(sel({'formats': []}), [])
+
+    def test_only_allowed_extractors_load(self):
+        with yt_dlp.YoutubeDL(driver.params({**REQ, 'extractors': ['generic']})) as y:
+            self.assertEqual(set(y._ies), {'Generic'})
+        with yt_dlp.YoutubeDL(driver.params({**REQ, 'extractors': []})) as y:
+            self.assertEqual(y._ies, {})
+        # a dot in a name is a dot, not "any character" (ruling R8)
+        self.assertEqual(driver.params({**REQ, 'extractors': ['vm.examplevideo']})['allowed_extractors'],
+                         [r'vm\.examplevideo'])
+        with yt_dlp.YoutubeDL(driver.params({**REQ, 'extractors': ['generi.']})) as y:
+            self.assertEqual(y._ies, {})
+
+    def test_classify(self):
+        cases = [
+            (wrapped(UnsupportedError('https://example.org/x')), ('unsupported', 0)),
+            (wrapped(GeoRestrictedError('blocked')), ('geo', 0)),
+            (wrapped(http(429)), ('rate_limited', 429)),
+            (wrapped(http(401)), ('refused', 401)),
+            (wrapped(http(403)), ('refused', 403)),
+            (wrapped(http(404)), ('unavailable', 404)),
+            (wrapped(http(410)), ('unavailable', 410)),
+            (wrapped(http(500), 'x'), ('broken', 500)),
+            (wrapped(TransportError(cause=TimeoutError())), ('timeout', 0)),
+            (wrapped(TransportError(cause=ConnectionResetError())), ('network', 0)),
+            (wrapped(ProxyError(cause=OSError())), ('network', 0)),
+            (text('Unsupported URL: https://example.org/x'), ('unsupported', 0)),
+            (DownloadError('ERROR: No suitable extractor found for URL x'), ('unsupported', 0)),
+            (text('Rate limit exceeded'), ('rate_limited', 0)),
+            (text('only available for registered users'), ('login', 0)),
+            (text('Sign in to confirm'), ('login', 0)),
+            (text('Video unavailable'), ('unavailable', 0)),
+            (text('This post does not exist'), ('unavailable', 0)),
+            (text('No video could be found in this post'), ('unsupported', 0)),
+            (text('Requested format is not available. Use --list-formats for a list of available formats'),
+             ('no_format', 0)),
+            (text('An extractor error has occurred. (caused by KeyError)'), ('broken', 0)),
+            # types before texts
+            (wrapped(http(429), 'This video is private'), ('rate_limited', 429)),
+            (wrapped(http(403), 'This video is private'), ('refused', 403)),
+            # texts in contract order
+            (text('login: rate limit'), ('rate_limited', 0)),
+        ]
+        for exc, want in cases:
+            with self.subTest(exc=str(exc)):
+                self.assertEqual(driver.classify(exc)[:2], want)
+        self.assertEqual(driver.classify(KeyError('x')), ('broken', 0, 'KeyError'))
+        self.assertEqual(driver.classify(wrapped(TransportError(cause=TimeoutError())))[2], 'TimeoutError')
+        self.assertEqual(driver.classify(wrapped(http(404)))[2], 'HTTPError')
+
+    def test_entry(self):
+        info = {'id': 'abc123', 'display_id': 'abc123', 'channel_id': None, 'uploader_id': 42,
+                'webpage_url': 'https://video.example.org/p/abc123', 'title': 't' * 600, 'description': 'd' * 400,
+                'duration': 12.7, 'format_id': 'hd', 'url': 'https://cdn.example.net/v.mp4', 'ext': 'mp4',
+                'protocol': 'https', 'http_headers': {'User-Agent': driver.HONEST_UA, 'X-A': '1'}}
+        e = driver.entry(info, FakeYDL(None))
+        self.assertEqual(e['channel_id'], '')
+        self.assertEqual(e['id'], 'abc123')
+        self.assertEqual(e['uploader_id'], '42')
+        self.assertEqual(e['duration'], 12)
+        self.assertEqual(len(e['title']), 512)
+        self.assertEqual(len(e['description']), 300)
+        self.assertEqual(e['headers'], {'User-Agent': driver.HONEST_UA, 'X-A': '1'})
+        self.assertEqual(e['cookie'], 'sid=1')
+        bare = driver.entry({'duration': None}, FakeYDL(None))
+        self.assertEqual((bare['duration'], bare['url'], bare['cookie']), (0, '', ''))
+
+    def test_none_is_unsupported(self):
+        with fake(None):
+            self.assertEqual(driver.extract(REQ), {'class': 'unsupported', 'status': 0, 'exc': ''})
+
+    def test_set(self):
+        info = {'_type': 'playlist', 'entries': [{'id': 'e1'}, None, {'id': 'e2'}]}
+        with fake(info):
+            r = driver.extract(REQ)
+        self.assertTrue(r['set'])
+        self.assertEqual([e['id'] for e in r['entries']], ['e1', 'e2'])
+
+    def test_no_extractor_is_unsupported(self):
+        r = quiet_extract({**REQ, 'url': 'https://example.org/x', 'extractors': []})
+        self.assertEqual(r['class'], 'unsupported')
+
+    def test_proxy_refusal_is_network(self):
+        r = quiet_extract({**REQ, 'url': 'https://example.org/x', 'extractors': ['generic'],
+                           'proxy': 'http://127.0.0.1:%d' % closed_port()})
+        self.assertEqual(r['class'], 'network')
+
+    def test_main_stdout_is_one_line(self):
+        with fake({'id': 'abc123', 'url': 'https://cdn.example.net/v.mp4'}, noise=True):
+            out, err = run_main(json.dumps(REQ))
+        self.assertEqual(out.count('\n'), 1)
+        self.assertTrue(out.endswith('\n'))
+        self.assertNotIn('noise', out)
+        self.assertIn('noise', err)
+        self.assertEqual(json.loads(out)['entries'][0]['id'], 'abc123')
+
+    def test_version_and_extractors(self):
+        v = json.loads(run_main('{"op": "version"}')[0])
+        self.assertEqual(v['version'], yt_dlp.version.__version__)
+        self.assertIsInstance(v['ca'], int)
+        names = json.loads(run_main('{"op": "extractors"}')[0])['extractors']
+        self.assertIn('generic', names)
+        self.assertTrue(all(n == n.lower() for n in names))
+
+    def test_bad_input_is_broken(self):
+        self.assertEqual(json.loads(run_main('not json')[0])['class'], 'broken')
+        # no proxy: the engine would dial past the address filter
+        r = json.loads(run_main(json.dumps({**REQ, 'extractors': [], 'proxy': ''}))[0])
+        self.assertEqual((r['class'], r['exc']), ('broken', 'ValueError'))
+
+
+if __name__ == '__main__':
+    unittest.main()
