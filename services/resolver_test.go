@@ -476,6 +476,30 @@ func TestLocateLocatorURL(t *testing.T) { // ruling S4; R2: a cookie only over h
 	}
 }
 
+func TestLocateThumb(t *testing.T) { // a thumbnail leaves only as publicHTTPS, and never refuses the locator
+	for _, c := range []struct{ thumb, want string }{
+		{"https://img.example.net/t.jpg", "https://img.example.net/t.jpg"},
+		{"http://img.example.net/t.jpg", ""},
+		{"https://u:p@img.example.net/t.jpg", ""},
+		{"https://10.0.0.1/t.jpg", ""},
+		{"https://localhost/t.jpg", ""},
+		{"https://img.example.net:8443/t.jpg", ""},
+		{"", ""},
+	} {
+		t.Run(c.thumb, func(t *testing.T) {
+			s, _ := testResolver(t, answer(with(func(e *engineEntry) { e.Thumb = c.thumb })), cdnFiles())
+			r := locate(t, s, &lrp.LocateRequest{Plat: "example", Page: "https://video.example.org/p/abc123", Key: "abc123", Fmt: "http-720p"})
+			l := r.GetLocator()
+			if l.GetUrl() == "" || l.GetCookie() != "s=1" {
+				t.Fatalf("reply %v, want the locator with its cookie", r)
+			}
+			if l.GetThumb() != c.want {
+				t.Errorf("thumb %q, want %q", l.GetThumb(), c.want)
+			}
+		})
+	}
+}
+
 func TestSecretPageFailsClosed(t *testing.T) {
 	rule := platforms.Rule{Secret: []string{"^/c/"}}
 	if !secretPage(platforms.Rule{Secret: []string{"("}}, "https://example.org/p/1") || !secretPage(rule, "://example.org/p/1") {

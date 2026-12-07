@@ -22,8 +22,10 @@ every `Locate` answers `off`.
   20 entries of a set; `pick` "0".."19" chooses one), or a `Refusal`.
 - `Locate(plat, page, key, item, fmt)` extracts the post page again and
   answers a `Locator`: an https URL, the allowed headers (`User-Agent`,
-  `Referer`, `Origin`, `Accept`, `Accept-Language`, `Sec-Fetch-Mode`) and the
-  cookie for the URL's host, or a `Refusal`.
+  `Referer`, `Origin`, `Accept`, `Accept-Language`, `Sec-Fetch-Mode`), the
+  cookie for the URL's host and `thumb`, the post's thumbnail address (`""`
+  when the post has none or it is not https to a public host on 443; it never
+  turns the reply into a refusal), or a `Refusal`.
 
 What the platform said is in the reply, never a gRPC error. A malformed
 request is `INVALID_ARGUMENT`.

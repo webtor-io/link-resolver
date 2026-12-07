@@ -49,6 +49,7 @@ type engineEntry struct {
 	Protocol   string            `json:"protocol"`
 	Headers    map[string]string `json:"headers"`
 	Cookie     string            `json:"cookie"`
+	Thumb      string            `json:"thumbnail"`
 }
 
 // engineReply is the driver's answer: entries, or a refusal class.
