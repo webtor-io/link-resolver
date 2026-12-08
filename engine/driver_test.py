@@ -170,8 +170,10 @@ class DriverTest(unittest.TestCase):
         info = {'id': 'abc123', 'display_id': 'abc123', 'channel_id': None, 'uploader_id': 42,
                 'webpage_url': 'https://video.example.org/p/abc123', 'title': 't' * 600, 'description': 'd' * 400,
                 'duration': 12.7, 'format_id': 'hd', 'url': 'https://cdn.example.net/v.mp4', 'ext': 'mp4',
-                'protocol': 'https', 'http_headers': {'User-Agent': driver.HONEST_UA, 'X-A': '1'}}
+                'protocol': 'https', 'http_headers': {'User-Agent': driver.HONEST_UA, 'X-A': '1'},
+                'thumbnail': 'https://img.example.net/t.jpg'}
         e = driver.entry(info, FakeYDL(None))
+        self.assertEqual(e['thumbnail'], 'https://img.example.net/t.jpg')
         self.assertEqual(e['channel_id'], '')
         self.assertEqual(e['id'], 'abc123')
         self.assertEqual(e['uploader_id'], '42')
@@ -181,7 +183,7 @@ class DriverTest(unittest.TestCase):
         self.assertEqual(e['headers'], {'User-Agent': driver.HONEST_UA, 'X-A': '1'})
         self.assertEqual(e['cookie'], 'sid=1')
         bare = driver.entry({'duration': None}, FakeYDL(None))
-        self.assertEqual((bare['duration'], bare['url'], bare['cookie']), (0, '', ''))
+        self.assertEqual((bare['duration'], bare['url'], bare['cookie'], bare['thumbnail']), (0, '', '', ''))
 
     def test_none_is_unsupported(self):
         with fake(None):

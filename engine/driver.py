@@ -148,6 +148,7 @@ def entry(info: dict, ydl) -> dict:
         'url': url,
         'ext': _str(info.get('ext')),
         'protocol': _str(info.get('protocol')),
+        'thumbnail': _str(info.get('thumbnail')),
         # as the engine gave them; Go keeps the allowed ones
         'headers': dict(info.get('http_headers') or {}),
         # the engine's jar raises on an empty url

@@ -374,8 +374,12 @@ func (s *Resolver) locate(ctx context.Context, r *lrp.LocateRequest, c *call) (*
 	if !publicHTTPS(e.URL) {
 		return locateRefusal(classNetwork, 0), nil
 	}
-	return &lrp.LocateReply{Result: &lrp.LocateReply_Locator{Locator: &lrp.Locator{
-		Url: e.URL, Headers: locatorHeaders(e.Headers), Cookie: cleanCookie(e.Cookie)}}}, nil
+	l := &lrp.Locator{Url: e.URL, Headers: locatorHeaders(e.Headers), Cookie: cleanCookie(e.Cookie)}
+	// A thumbnail that is not ours to read is dropped, never a refusal.
+	if publicHTTPS(e.Thumb) {
+		l.Thumb = e.Thumb
+	}
+	return &lrp.LocateReply{Result: &lrp.LocateReply_Locator{Locator: l}}, nil
 }
 
 func validItem(item int32) bool { return 0 <= item && item < links.MaxClipItems }

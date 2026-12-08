@@ -80,6 +80,7 @@ message Locator {
   string url = 1;                  // https
   map<string, string> headers = 2; // only User-Agent, Referer, Origin, Accept, Accept-Language, Sec-Fetch-Mode
   string cookie = 3;               // the Cookie header value for url's host; "" when none
+  string thumb = 4;                // the post's thumbnail, https to a public host on 443; "" when none
 }
 
 message LocateReply {

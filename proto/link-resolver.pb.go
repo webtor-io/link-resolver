@@ -566,6 +566,7 @@ type Locator struct {
 	Url           string                 `protobuf:"bytes,1,opt,name=url,proto3" json:"url,omitempty"`                                                                                   // https
 	Headers       map[string]string      `protobuf:"bytes,2,rep,name=headers,proto3" json:"headers,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"` // only User-Agent, Referer, Origin, Accept, Accept-Language, Sec-Fetch-Mode
 	Cookie        string                 `protobuf:"bytes,3,opt,name=cookie,proto3" json:"cookie,omitempty"`                                                                             // the Cookie header value for url's host; "" when none
+	Thumb         string                 `protobuf:"bytes,4,opt,name=thumb,proto3" json:"thumb,omitempty"`                                                                               // the post's thumbnail, https to a public host on 443; "" when none
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -617,6 +618,13 @@ func (x *Locator) GetHeaders() map[string]string {
 func (x *Locator) GetCookie() string {
 	if x != nil {
 		return x.Cookie
+	}
+	return ""
+}
+
+func (x *Locator) GetThumb() string {
+	if x != nil {
+		return x.Thumb
 	}
 	return ""
 }
@@ -750,11 +758,12 @@ const file_proto_link_resolver_proto_rawDesc = "" +
 	"\x04page\x18\x02 \x01(\tR\x04page\x12\x10\n" +
 	"\x03key\x18\x03 \x01(\tR\x03key\x12\x12\n" +
 	"\x04item\x18\x04 \x01(\x05R\x04item\x12\x10\n" +
-	"\x03fmt\x18\x05 \x01(\tR\x03fmt\"\xad\x01\n" +
+	"\x03fmt\x18\x05 \x01(\tR\x03fmt\"\xc3\x01\n" +
 	"\aLocator\x12\x10\n" +
 	"\x03url\x18\x01 \x01(\tR\x03url\x12<\n" +
 	"\aheaders\x18\x02 \x03(\v2\".linkresolver.Locator.HeadersEntryR\aheaders\x12\x16\n" +
-	"\x06cookie\x18\x03 \x01(\tR\x06cookie\x1a:\n" +
+	"\x06cookie\x18\x03 \x01(\tR\x06cookie\x12\x14\n" +
+	"\x05thumb\x18\x04 \x01(\tR\x05thumb\x1a:\n" +
 	"\fHeadersEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"}\n" +
