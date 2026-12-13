@@ -79,16 +79,20 @@ func TestCallMetricsAndLog(t *testing.T) {
 		call               func(*Resolver) error
 		plat, rpc, outcome string
 		id                 bool
-		exc                string
+		exc, reason        string
 	}{
-		{"clip", clip, resolveURL(page), "example", rpcResolve, outcomeOK, true, ""},
-		{"candidates", set, resolveURL(page), "example", rpcResolve, outcomeCandidates, false, ""},
-		{"refusal", engineReply{Class: classUnavailable, Status: 404, Exc: "HTTPError"}, resolveURL(page), "example", rpcResolve, classUnavailable, false, ""},
-		{"broken", engineReply{Class: classBroken, Exc: "KeyError"}, resolveURL(page), "example", rpcResolve, classBroken, false, "KeyError"},
-		{"no rule", clip, resolveURL("https://other.example.net/x"), platformNone, rpcResolve, classUnsupported, false, ""},
-		{"signed", clip, resolveURL("https://u:p@example.org/x"), platformNone, rpcResolve, classSigned, false, ""},
-		{"locator", clip, locateOf("example"), "example", rpcLocate, outcomeOK, false, ""},
-		{"no platform", clip, locateOf("nope"), platformNone, rpcLocate, classOff, false, ""},
+		{"clip", clip, resolveURL(page), "example", rpcResolve, outcomeOK, true, "", ""},
+		{"candidates", set, resolveURL(page), "example", rpcResolve, outcomeCandidates, false, "", ""},
+		{"refusal", engineReply{Class: classUnavailable, Status: 404, Exc: "HTTPError"}, resolveURL(page), "example", rpcResolve, classUnavailable, false, "", ""},
+		{"broken", engineReply{Class: classBroken, Exc: "KeyError"}, resolveURL(page), "example", rpcResolve, classBroken, false, "KeyError", ""},
+		{"no rule", clip, resolveURL("https://other.example.net/x"), platformNone, rpcResolve, classUnsupported, false, "", whyNoRule},
+		{"no extractor", engineReply{Class: classUnsupported, Exc: "DownloadError", Reason: whyNoExtractor}, resolveURL(page), "example", rpcResolve, classUnsupported, false, "", whyNoExtractor},
+		{"no result", engineReply{Class: classUnsupported, Reason: whyNoResult}, locateOf("example"), "example", rpcLocate, classUnsupported, false, "", whyNoResult},
+		{"empty set", engineReply{Set: true}, resolveURL(page), "example", rpcResolve, classUnsupported, false, "", whySetSize},
+		{"reason of another class", engineReply{Class: classUnavailable, Reason: whyNoVideo}, resolveURL(page), "example", rpcResolve, classUnavailable, false, "", ""},
+		{"signed", clip, resolveURL("https://u:p@example.org/x"), platformNone, rpcResolve, classSigned, false, "", ""},
+		{"locator", clip, locateOf("example"), "example", rpcLocate, outcomeOK, false, "", ""},
+		{"no platform", clip, locateOf("nope"), platformNone, rpcLocate, classOff, false, "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, _ := testResolver(t, answer(c.reply), cdnFiles())
@@ -131,8 +135,11 @@ func TestCallMetricsAndLog(t *testing.T) {
 			if exc, ok := e.Data["exc"]; ok != (c.exc != "") || ok && exc != c.exc {
 				t.Errorf("exc %#v, want %q", exc, c.exc)
 			}
+			if reason, ok := e.Data["reason"]; ok != (c.reason != "") || ok && reason != c.reason {
+				t.Errorf("reason %#v, want %q", reason, c.reason)
+			}
 			for k := range e.Data {
-				if !strings.Contains(" platform rpc outcome ms id exc ", " "+k+" ") {
+				if !strings.Contains(" platform rpc outcome ms id exc reason ", " "+k+" ") {
 					t.Errorf("field %q", k)
 				}
 			}

@@ -126,8 +126,17 @@ field, never the value; so is a second rule of the same `name`.
 | `grpc_server_*` | the gRPC Prometheus middleware |
 
 No label carries a host, key or address. A call logs one line with only
-`platform`, `rpc`, `outcome`, `ms`, the link `id` when known, and `exc` (the
-type name of the engine's exception) when `broken`.
+`platform`, `rpc`, `outcome`, `ms`, the link `id` when known, `exc` (the
+type name of the engine's exception) when `broken`, and `reason` when
+`unsupported`: which rule matched, never the engine's text.
+
+| `reason` | The call is `unsupported` because |
+|---|---|
+| `no_rule` | the host is in no enabled rule |
+| `no_extractor` | no extractor of the rule fits the address (a channel or list page under a rule of posts), or the engine says "unsupported url" |
+| `no_result` | the extractor fits but gave nothing, as one does for a post without a video it can read on the post's page |
+| `no_video` | the extractor says "no video", "no formats" or "not a video" |
+| `set_size` | a set of no entries or of 21 and more |
 
 ## Security
 

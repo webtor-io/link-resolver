@@ -57,6 +57,8 @@ func TestFakeDriver(t *testing.T) {
 		os.Exit(3)
 	case "unknown":
 		reply(engineReply{Class: "remved", Status: 404})
+	case "reason": // the reason req.Fmt names
+		reply(engineReply{Class: classUnsupported, Reason: req.Fmt})
 	case "big":
 		_, _ = os.Stdout.Write(bytes.Repeat([]byte("x"), 2<<20))
 	case "noisy":
@@ -161,6 +163,24 @@ func TestEngineBroken(t *testing.T) {
 			r := fakeEngine(mode).run(context.Background(), testEngineRequest)
 			if r.Class != classBroken || r.Exc != exc {
 				t.Errorf("reply %+v, want broken/%s", r, exc)
+			}
+		})
+	}
+}
+
+// TestEngineReason: a reason outside the driver's vocabulary, such as text
+// with the address, is dropped; the class stays.
+func TestEngineReason(t *testing.T) {
+	for reason, want := range map[string]string{
+		whyNoExtractor: whyNoExtractor, whyNoResult: whyNoResult, whyNoVideo: whyNoVideo, "": "",
+		"unsupported url: https://video.example.org/p/abc123": "", whyNoRule: "",
+	} {
+		t.Run(reason, func(t *testing.T) {
+			req := testEngineRequest
+			req.Fmt = reason
+			r := fakeEngine("reason").run(context.Background(), req)
+			if r.Class != classUnsupported || r.Reason != want {
+				t.Errorf("reply %+v, want unsupported/%q", r, want)
 			}
 		})
 	}

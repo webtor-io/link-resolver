@@ -17,6 +17,9 @@ yt-dlp 2026.12.06 behaviour this file relies on:
   '-' excludes (YoutubeDL.py:928-943, utils/_utils.py:5287-5314), so names
   are re.escape'd; with no suitable extractor extract_info reports
   "No suitable extractor" (YoutubeDL.py:1719-1721);
+- an extractor that returns nothing makes extract_info None
+  (extractor/common.py:760-762, YoutubeDL.py:1870-1872); a video without
+  formats is "No video formats found!" (YoutubeDL.py:1188-1194, :2960);
 - `best` keeps formats with video and audio (YoutubeDL.py:2586-2627);
   `~=` is re.search (:2232-2252);
 - `format` may be a function of ctx (:257-259, :817-820); with download=False
@@ -46,14 +49,15 @@ MEMORY_LIMIT = 512 << 20
 HTTP_CLASSES = {429: 'rate_limited', 401: 'refused', 403: 'refused', 404: 'unavailable', 410: 'unavailable'}
 
 # Contract §1.3, items 1-6. "requested format" goes ahead of item 4: the
-# engine's own message is "Requested format is not available".
+# engine's own message is "Requested format is not available". The third
+# field is the reason of an unsupported call (services/classes.go).
 TEXT_CLASSES = (
-    (('unsupported url', 'no suitable extractor'), 'unsupported'),
-    (('rate limit', 'too many requests'), 'rate_limited'),
-    (('log in', 'login', 'sign in', 'registered users', 'cookies'), 'login'),
-    (('requested format',), 'no_format'),
-    (('not available', 'unavailable', 'removed', 'private', 'does not exist'), 'unavailable'),
-    (('no video', 'no formats', 'not a video'), 'unsupported'),
+    (('unsupported url', 'no suitable extractor'), 'unsupported', 'no_extractor'),
+    (('rate limit', 'too many requests'), 'rate_limited', ''),
+    (('log in', 'login', 'sign in', 'registered users', 'cookies'), 'login', ''),
+    (('requested format',), 'no_format', ''),
+    (('not available', 'unavailable', 'removed', 'private', 'does not exist'), 'unavailable', ''),
+    (('no video', 'no formats', 'not a video'), 'unsupported', 'no_video'),
 )
 
 
@@ -103,30 +107,32 @@ def chain(exc: BaseException) -> list:
     return nodes
 
 
-def classify(exc: BaseException) -> tuple[str, int, str]:
+def classify(exc: BaseException) -> tuple[str, int, str, str]:
+    """The class, the HTTP status, the root cause's type name and, for
+    unsupported, the reason: which rule matched, never the text."""
     nodes = chain(exc)
     status = next((n.status for n in reversed(nodes) if isinstance(n, HTTPError)), 0)
     root = type(nodes[-1]).__name__
     for i in reversed(range(len(nodes))):
         n = nodes[i]
         if isinstance(n, UnsupportedError):
-            return 'unsupported', status, root
+            return 'unsupported', status, root, 'no_extractor'
         if isinstance(n, GeoRestrictedError):
-            return 'geo', status, root
+            return 'geo', status, root, ''
         if isinstance(n, HTTPError) and n.status in HTTP_CLASSES:
-            return HTTP_CLASSES[n.status], status, root
+            return HTTP_CLASSES[n.status], status, root, ''
         if isinstance(n, HTTPError) and n.status >= 500:
             # a platform outage, transient as the CDN's 5xx (ruling R4); the
             # text pass would read "Service Unavailable" as a removed post
-            return 'network', status, root
+            return 'network', status, root, ''
         if isinstance(n, TransportError):
             timeout = any(isinstance(m, TimeoutError) for m in nodes[i:])
-            return ('timeout' if timeout else 'network'), status, root
+            return ('timeout' if timeout else 'network'), status, root, ''
     msg = str(exc).lower()
-    for markers, cls in TEXT_CLASSES:
+    for markers, cls, reason in TEXT_CLASSES:
         if any(m in msg for m in markers):
-            return cls, status, root
-    return 'broken', status, root
+            return cls, status, root, reason
+    return 'broken', status, root, ''
 
 
 def _str(v) -> str:
@@ -164,10 +170,12 @@ def extract(req: dict) -> dict:
         try:
             info = ydl.extract_info(req['url'], download=False)
         except Exception as e:
-            cls, status, exc = classify(e)
-            return {'class': cls, 'status': status, 'exc': exc}
+            cls, status, exc, reason = classify(e)
+            return {'class': cls, 'status': status, 'exc': exc, 'reason': reason}
         if info is None:
-            return {'class': 'unsupported', 'status': 0, 'exc': ''}
+            # the extractor fits the address but gave nothing, as one that
+            # finds no video in the post may
+            return {'class': 'unsupported', 'status': 0, 'exc': '', 'reason': 'no_result'}
         if info.get('_type') in ('playlist', 'multi_video'):
             return {'set': True, 'entries': [entry(e, ydl) for e in info.get('entries') or [] if e]}
         return {'set': False, 'entries': [entry(info, ydl)]}

@@ -122,6 +122,7 @@ type call struct {
 	rpc, plat string
 	id        string // the clip's link ID
 	exc       string // the engine's exception type
+	reason    string // why unsupported, a why* word
 }
 
 // admit lets the call reach the engine of plat, or turns it away with
@@ -167,6 +168,10 @@ func (s *Resolver) finish(c *call, outcome string, start time.Time) {
 	}
 	if outcome == classBroken && c.exc != "" {
 		f["exc"] = c.exc
+	}
+	// Only of unsupported: local replaces the engine's class, not its reason.
+	if outcome == classUnsupported && c.reason != "" {
+		f["reason"] = c.reason
 	}
 	log.WithFields(f).Info("clip call finished")
 }
@@ -229,6 +234,7 @@ func (s *Resolver) resolve(ctx context.Context, r *lrp.ResolveRequest, c *call) 
 	u, _ := url.Parse(norm)
 	rule, ok := s.platforms.Match(u.Hostname())
 	if !ok {
+		c.reason = whyNoRule
 		return resolveRefusal(classUnsupported, 0), nil
 	}
 	c.plat = rule.Name
@@ -245,12 +251,13 @@ func (s *Resolver) resolve(ctx context.Context, r *lrp.ResolveRequest, c *call) 
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()
 	}
-	c.exc = rep.Exc
+	c.exc, c.reason = rep.Exc, rep.Reason
 	if rep.Class != "" {
 		s.engineRefusal(rule.Name, u, rep.Class)
 		return resolveRefusal(rep.Class, rep.Status), nil
 	}
 	if n := len(rep.Entries); n == 0 || n > links.MaxClipItems {
+		c.reason = whySetSize
 		return resolveRefusal(classUnsupported, 0), nil
 	}
 	keys, items, ok := entryKeys(rule.Key, rep.Entries)
@@ -351,7 +358,7 @@ func (s *Resolver) locate(ctx context.Context, r *lrp.LocateRequest, c *call) (*
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()
 	}
-	c.exc = rep.Exc
+	c.exc, c.reason = rep.Exc, rep.Reason
 	if rep.Class != "" {
 		s.engineRefusal(rule.Name, u, rep.Class)
 		return locateRefusal(rep.Class, rep.Status), nil
