@@ -24,6 +24,19 @@ const (
 	outcomeCandidates = "candidates"
 )
 
+// Why a call is unsupported: the field reason of its log line, the rule that
+// matched and never the engine's text.
+const (
+	whyNoRule      = "no_rule"      // the host is in no enabled rule
+	whyNoExtractor = "no_extractor" // no extractor of the rule fits the address
+	whyNoResult    = "no_result"    // the extractor fits but gave nothing
+	whyNoVideo     = "no_video"     // the extractor says the post has no video
+	whySetSize     = "set_size"     // a set of no entries or of more than links.MaxClipItems
+)
+
+// engineReasons are the reasons the driver may answer.
+var engineReasons = []string{whyNoExtractor, whyNoResult, whyNoVideo}
+
 // classes in the order of contract §1.3.
 var classes = []string{
 	classUnsupported, classUnavailable, classLogin, classGeo, classNoFormat, classNoRange, classSigned,

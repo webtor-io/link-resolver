@@ -56,7 +56,8 @@ type engineEntry struct {
 type engineReply struct {
 	Class      string        `json:"class"` // "" on success
 	Status     int           `json:"status"`
-	Exc        string        `json:"exc"` // type name of the root cause, no text
+	Exc        string        `json:"exc"`    // type name of the root cause, no text
+	Reason     string        `json:"reason"` // of an unsupported reply, one of engineReasons
 	Set        bool          `json:"set"`
 	Entries    []engineEntry `json:"entries"`
 	Version    string        `json:"version"`
@@ -116,6 +117,10 @@ func (e *engine) run(ctx context.Context, req engineRequest) engineReply {
 	// label unmapped.
 	if r.Class != "" && !slices.Contains(classes, r.Class) {
 		return engineReply{Class: classBroken, Exc: "class"}
+	}
+	// The reason reaches a log line: only a word of the driver's vocabulary.
+	if !slices.Contains(engineReasons, r.Reason) {
+		r.Reason = ""
 	}
 	return r
 }

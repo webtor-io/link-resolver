@@ -9,6 +9,7 @@ import unittest
 from unittest import mock
 
 import yt_dlp
+from yt_dlp.extractor.common import InfoExtractor
 from yt_dlp.networking.common import Response
 from yt_dlp.networking.exceptions import HTTPError, ProxyError, TransportError
 from yt_dlp.utils import DownloadError, ExtractorError, GeoRestrictedError, UnsupportedError
@@ -47,6 +48,26 @@ class FakeYDL:
 
 def fake(info, noise=False):
     return mock.patch.object(driver.yt_dlp, 'YoutubeDL', lambda params: FakeYDL(info, noise))
+
+
+REAL_YDL = yt_dlp.YoutubeDL
+
+
+def engine_with(result):
+    """The real engine with one extractor of posts video.example.org/p/<id>
+    whose extraction returns result, without network."""
+    class ExampleIE(InfoExtractor):
+        IE_NAME = 'examplevideo'
+        _VALID_URL = r'https://video\.example\.org/p/(?P<id>\d+)'
+
+        def _real_extract(self, url):
+            return result
+
+    def ydl(params):
+        y = REAL_YDL(params)
+        y.add_info_extractor(ExampleIE())
+        return y
+    return mock.patch.object(driver.yt_dlp, 'YoutubeDL', ydl)
 
 
 def wrapped(root, msg='x'):
@@ -162,9 +183,26 @@ class DriverTest(unittest.TestCase):
         for exc, want in cases:
             with self.subTest(exc=str(exc)):
                 self.assertEqual(driver.classify(exc)[:2], want)
-        self.assertEqual(driver.classify(KeyError('x')), ('broken', 0, 'KeyError'))
+        self.assertEqual(driver.classify(KeyError('x')), ('broken', 0, 'KeyError', ''))
         self.assertEqual(driver.classify(wrapped(TransportError(cause=TimeoutError())))[2], 'TimeoutError')
         self.assertEqual(driver.classify(wrapped(http(404)))[2], 'HTTPError')
+
+    def test_unsupported_reason(self):
+        # which rule made the call unsupported; '' for every other class
+        cases = [
+            (wrapped(UnsupportedError('https://example.org/x')), 'no_extractor'),
+            (text('Unsupported URL: https://example.org/x'), 'no_extractor'),
+            (DownloadError('ERROR: No suitable extractor found for URL x'), 'no_extractor'),
+            (text('No video could be found in this post'), 'no_video'),
+            (text('No video formats found!'), 'no_video'),
+            (text('This is not a video'), 'no_video'),
+            (text('Video unavailable'), ''),
+            (wrapped(http(404)), ''),
+            (text('An extractor error has occurred. (caused by KeyError)'), ''),
+        ]
+        for exc, want in cases:
+            with self.subTest(exc=str(exc)):
+                self.assertEqual(driver.classify(exc)[3], want)
 
     def test_entry(self):
         info = {'id': 'abc123', 'display_id': 'abc123', 'channel_id': None, 'uploader_id': 42,
@@ -187,7 +225,21 @@ class DriverTest(unittest.TestCase):
 
     def test_none_is_unsupported(self):
         with fake(None):
-            self.assertEqual(driver.extract(REQ), {'class': 'unsupported', 'status': 0, 'exc': ''})
+            self.assertEqual(driver.extract(REQ), {'class': 'unsupported', 'status': 0, 'exc': '', 'reason': 'no_result'})
+
+    def test_engine_reasons(self):
+        # The engine itself, offline: an extractor of the address that finds
+        # no video in the post returns nothing, or a video without formats.
+        cases = [
+            (None, {'class': 'unsupported', 'status': 0, 'exc': '', 'reason': 'no_result'}),
+            ({'id': '1', 'title': 't', 'formats': []},
+             {'class': 'unsupported', 'status': 0, 'exc': 'ExtractorError', 'reason': 'no_video'}),
+        ]
+        for result, want in cases:
+            with self.subTest(result=result), engine_with(result):
+                self.assertEqual(quiet_extract(REQ), want)
+        with engine_with({'id': '1', 'title': 't', 'url': 'https://cdn.example.net/v.mp4', 'ext': 'mp4'}):
+            self.assertEqual(quiet_extract(REQ)['entries'][0]['url'], 'https://cdn.example.net/v.mp4')
 
     def test_set(self):
         info = {'_type': 'playlist', 'entries': [{'id': 'e1'}, None, {'id': 'e2'}]}
@@ -197,8 +249,13 @@ class DriverTest(unittest.TestCase):
         self.assertEqual([e['id'] for e in r['entries']], ['e1', 'e2'])
 
     def test_no_extractor_is_unsupported(self):
+        # an address no extractor of the rule fits, such as a channel's page
+        # under a rule of posts
         r = quiet_extract({**REQ, 'url': 'https://example.org/x', 'extractors': []})
-        self.assertEqual(r['class'], 'unsupported')
+        self.assertEqual((r['class'], r['reason']), ('unsupported', 'no_extractor'))
+        with engine_with(None):
+            r = quiet_extract({**REQ, 'url': 'https://video.example.org/channel'})
+        self.assertEqual((r['class'], r['reason']), ('unsupported', 'no_extractor'))
 
     def test_proxy_refusal_is_network(self):
         r = quiet_extract({**REQ, 'url': 'https://example.org/x', 'extractors': ['generic'],
