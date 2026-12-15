@@ -28,9 +28,10 @@
 //     of the post address replaces it with to ($1 for a group), which starts
 //     with "/", before the engine reads the address: another form of the
 //     post's address read as the plain one;
-//   - gone: optional, non-empty strings; a page the engine read that holds
-//     one says the post is not there, and a call without a clip is
-//     unavailable;
+//   - gone: optional, non-empty strings; the post's own page (read from the
+//     host and path of the address, after redirects) holding one says the
+//     post is not there, and a call with no clip, unsupported or broken is
+//     unavailable; every other class stands;
 //   - doors: the claims domains the rule serves, all when empty;
 //   - enabled: a rule without true is off.
 //

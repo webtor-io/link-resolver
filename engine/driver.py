@@ -31,8 +31,10 @@ yt-dlp 2026.12.06 behaviour this file relies on:
   a subclass of TransportError; HTTPError.status (networking/exceptions.py:57-73);
 - YTDLP_NO_PLUGINS (plugins.py:197), set by the resolver;
 - every page, JSON and XML an extractor downloads is read by
-  InfoExtractor._webpage_read_content (extractor/common.py:972, :1032), which
-  answers its text (gone_pages).
+  InfoExtractor._webpage_read_content(urlh, ...) (extractor/common.py:972,
+  :1032, :2207, urlh always positional), which answers its text; urlh.url is
+  the address after redirects (networking/common.py:543, _urllib.py:312)
+  (gone_pages).
 """
 import contextlib
 import json
@@ -40,6 +42,7 @@ import re
 import resource
 import ssl
 import sys
+import urllib.parse
 
 import yt_dlp
 from yt_dlp.extractor.common import InfoExtractor
@@ -140,16 +143,34 @@ def classify(exc: BaseException) -> tuple[str, int, str, str]:
     return 'broken', status, root, ''
 
 
+# The classes a gone marker may turn into unavailable: the extractor made
+# nothing of the page. Every other class (rate_limited, refused, network,
+# timeout, geo, login, no_format) is the platform's or the network's own word
+# and stands, so the breaker still sees a throttle or a refusal.
+GONE_CLASSES = ('unsupported', 'broken')
+
+
+def page_of(address: str) -> tuple:
+    """A page by host and path: scheme, port and query aside, as the post's
+    embed frame is its address with a query."""
+    u = urllib.parse.urlsplit(address)
+    return u.hostname, u.path
+
+
 @contextlib.contextmanager
-def gone_pages(markers: list):
-    """A list that gets an item once a page the engine read holds one of the
-    rule's gone markers: the platform says the post is not there."""
+def gone_pages(markers: list, post: str):
+    """A list that gets an item once the post's own page holds one of the
+    rule's gone markers: the platform says the post is not there. The post's
+    page is one the engine read from the host and path of post, after
+    redirects; a linked page, a preview or a redirect elsewhere does not
+    count."""
     hit = []
     read = InfoExtractor._webpage_read_content
+    page = page_of(post)
 
-    def watched(self, *args, **kwargs):
-        content = read(self, *args, **kwargs)
-        if isinstance(content, str) and any(m in content for m in markers):
+    def watched(self, urlh, *args, **kwargs):
+        content = read(self, urlh, *args, **kwargs)
+        if isinstance(content, str) and page_of(urlh.url) == page and any(m in content for m in markers):
             hit.append(True)
         return content
     if markers:
@@ -191,12 +212,12 @@ def extract(req: dict) -> dict:
     if not req.get('proxy'):
         # without the proxy the engine would dial past the address filter
         raise ValueError('no proxy')
-    with yt_dlp.YoutubeDL(params(req)) as ydl, gone_pages(req.get('gone') or []) as gone:
+    with yt_dlp.YoutubeDL(params(req)) as ydl, gone_pages(req.get('gone') or [], req['url']) as gone:
         try:
             info = ydl.extract_info(req['url'], download=False)
         except Exception as e:
             cls, status, exc, reason = classify(e)
-            if gone:  # the extractor failed on the page of a post that is not there
+            if gone and cls in GONE_CLASSES:  # the extractor failed on the page of a post that is not there
                 cls, reason = 'unavailable', ''
             return {'class': cls, 'status': status, 'exc': exc, 'reason': reason}
         if info is None:

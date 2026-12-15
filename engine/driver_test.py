@@ -70,19 +70,29 @@ def engine_with(result):
     return mock.patch.object(driver.yt_dlp, 'YoutubeDL', ydl)
 
 
-def engine_page(page, result):
-    """engine_with, whose extractor first downloads page through the engine's
-    own reading of a page (no network), then returns or raises result."""
+# The post's own page as an extractor may read it: REQ's address with a query.
+POST_PAGE = 'https://video.example.org/p/1?embed=1'
+
+
+def engine_page(page, result, reads=None):
+    """engine_with, whose extractor first downloads pages through the engine's
+    own reading of a page (no network), then returns or raises result. reads
+    are (the address a read came from after redirects, its text), in order;
+    by default one read of page from POST_PAGE."""
+    reads = reads or [(POST_PAGE, page)]
+
     class ExampleIE(InfoExtractor):
         IE_NAME = 'examplevideo'
         _VALID_URL = r'https://video\.example\.org/p/(?P<id>\d+)'
 
         def _request_webpage(self, url_or_request, video_id, *args, **kwargs):
-            return Response(io.BytesIO(page.encode()), 'https://video.example.org/p/1?embed=1',
-                            {'Content-Type': 'text/html; charset=utf-8'})
+            address, text = next(self.answers)
+            return Response(io.BytesIO(text.encode()), address, {'Content-Type': 'text/html; charset=utf-8'})
 
         def _real_extract(self, url):
-            self._download_webpage(url, '1')
+            self.answers = iter(reads)
+            for _ in reads:
+                self._download_webpage(url, '1')
             if isinstance(result, BaseException):
                 raise result
             return result
@@ -266,8 +276,8 @@ class DriverTest(unittest.TestCase):
             self.assertEqual(quiet_extract(REQ)['entries'][0]['url'], 'https://cdn.example.net/v.mp4')
 
     def test_gone_marker(self):
-        # A page the engine read holds a gone marker of the rule: the post is
-        # not there, whatever the extractor made of the page.
+        # The post's page holds a gone marker of the rule: the post is not
+        # there, when the extractor made nothing of the page.
         gone = {**REQ, 'gone': ['>Not found<']}
         missing = '<p class="err">Not found</p>'
         video = {'id': '1', 'title': 't', 'url': 'https://cdn.example.net/v.mp4', 'ext': 'mp4'}
@@ -275,6 +285,8 @@ class DriverTest(unittest.TestCase):
         cases = [
             (gone, missing, None, unavailable),
             (gone, missing, ExtractorError('Unable to extract video'), {**unavailable, 'exc': 'ExtractorError'}),
+            (gone, missing, ExtractorError('No video could be found in this post', expected=True),
+             {**unavailable, 'exc': 'ExtractorError'}),
             # no marker on the page, or none in the rule: as before
             (gone, '<div>Not found in this post</div>', None,
              {'class': 'unsupported', 'status': 0, 'exc': '', 'reason': 'no_result'}),
@@ -290,6 +302,53 @@ class DriverTest(unittest.TestCase):
             self.assertEqual(quiet_extract(gone)['entries'][0]['url'], 'https://cdn.example.net/v.mp4')
         # the engine's reading is its own again after the call
         self.assertEqual(driver.InfoExtractor._webpage_read_content.__qualname__, 'InfoExtractor._webpage_read_content')
+
+    def test_gone_marker_keeps_other_classes(self):
+        # A marker on the post's page turns only "the extractor made nothing
+        # of it" into unavailable: a throttle, a refusal, a network failure
+        # and the rest are the platform's own word and reach the breaker.
+        gone = {**REQ, 'gone': ['>Not found<']}
+        missing = '<p class="err">Not found</p>'
+        cases = [
+            ('rate_limited', ExtractorError('Unable to download webpage', cause=http(429))),
+            ('refused', ExtractorError('Unable to download webpage', cause=http(403))),
+            ('network', ExtractorError('Unable to download webpage', cause=http(503))),
+            ('network', ExtractorError('Unable to download webpage', cause=TransportError(cause=ConnectionResetError()))),
+            ('timeout', ExtractorError('Unable to download webpage', cause=TransportError(cause=TimeoutError()))),
+            ('geo', GeoRestrictedError('blocked')),
+            ('login', ExtractorError('This post is only available for registered users', expected=True)),
+            # the engine's own: no format of the selector
+            ('no_format', {'id': '1', 'title': 't', 'formats': [
+                {'format_id': 'a', 'url': 'https://cdn.example.net/v.flv', 'ext': 'flv', 'protocol': 'https'}]}),
+        ]
+        for cls, result in cases:
+            with self.subTest(cls=cls, result=str(result)):
+                with engine_page(missing, result):
+                    plain = quiet_extract(REQ)
+                with engine_page(missing, result):
+                    marked = quiet_extract(gone)
+                self.assertEqual(plain['class'], cls)
+                self.assertEqual(marked, plain)
+
+    def test_gone_marker_post_page_only(self):
+        # Only the post's own page counts: not a page it links to, not a
+        # preview elsewhere, not where a redirect took the read.
+        gone = {**REQ, 'gone': ['>Not found<']}
+        missing = '<p class="err">Not found</p>'
+        plain = '<div>a post</div>'
+        no_result = {'class': 'unsupported', 'status': 0, 'exc': '', 'reason': 'no_result'}
+        unavailable = {'class': 'unavailable', 'status': 0, 'exc': '', 'reason': ''}
+        cases = [
+            ('a second, linked page', [(POST_PAGE, plain), ('https://video.example.org/p/2', missing)], no_result),
+            ('a preview on another host', [(POST_PAGE, plain), ('https://preview.example.net/p/1', missing)], no_result),
+            ('a redirect elsewhere', [('https://video.example.org/', missing)], no_result),
+            # the post's page read after another one still counts
+            ('the post after a linked page', [('https://video.example.org/api', '{}'), (POST_PAGE, missing)], unavailable),
+            ('the post over http', [('http://VIDEO.example.org/p/1', missing)], unavailable),
+        ]
+        for name, reads, want in cases:
+            with self.subTest(name), engine_page(None, None, reads):
+                self.assertEqual(quiet_extract(gone), want)
 
     def test_set(self):
         info = {'_type': 'playlist', 'entries': [{'id': 'e1'}, None, {'id': 'e2'}]}
