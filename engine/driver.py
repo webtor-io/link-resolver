@@ -29,8 +29,12 @@ yt-dlp 2026.12.06 behaviour this file relies on:
 - urllib: a timeout is TransportError with cause TimeoutError
   (networking/_urllib.py:373-380, :458-464), a refused CONNECT is ProxyError,
   a subclass of TransportError; HTTPError.status (networking/exceptions.py:57-73);
-- YTDLP_NO_PLUGINS (plugins.py:197), set by the resolver.
+- YTDLP_NO_PLUGINS (plugins.py:197), set by the resolver;
+- every page, JSON and XML an extractor downloads is read by
+  InfoExtractor._webpage_read_content (extractor/common.py:972, :1032), which
+  answers its text (gone_pages).
 """
+import contextlib
 import json
 import re
 import resource
@@ -38,6 +42,7 @@ import ssl
 import sys
 
 import yt_dlp
+from yt_dlp.extractor.common import InfoExtractor
 from yt_dlp.networking.exceptions import HTTPError, TransportError
 from yt_dlp.utils import GeoRestrictedError, UnsupportedError
 
@@ -135,6 +140,26 @@ def classify(exc: BaseException) -> tuple[str, int, str, str]:
     return 'broken', status, root, ''
 
 
+@contextlib.contextmanager
+def gone_pages(markers: list):
+    """A list that gets an item once a page the engine read holds one of the
+    rule's gone markers: the platform says the post is not there."""
+    hit = []
+    read = InfoExtractor._webpage_read_content
+
+    def watched(self, *args, **kwargs):
+        content = read(self, *args, **kwargs)
+        if isinstance(content, str) and any(m in content for m in markers):
+            hit.append(True)
+        return content
+    if markers:
+        InfoExtractor._webpage_read_content = watched
+    try:
+        yield hit
+    finally:
+        InfoExtractor._webpage_read_content = read
+
+
 def _str(v) -> str:
     return '' if v is None else str(v)
 
@@ -166,15 +191,20 @@ def extract(req: dict) -> dict:
     if not req.get('proxy'):
         # without the proxy the engine would dial past the address filter
         raise ValueError('no proxy')
-    with yt_dlp.YoutubeDL(params(req)) as ydl:
+    with yt_dlp.YoutubeDL(params(req)) as ydl, gone_pages(req.get('gone') or []) as gone:
         try:
             info = ydl.extract_info(req['url'], download=False)
         except Exception as e:
             cls, status, exc, reason = classify(e)
+            if gone:  # the extractor failed on the page of a post that is not there
+                cls, reason = 'unavailable', ''
             return {'class': cls, 'status': status, 'exc': exc, 'reason': reason}
         if info is None:
             # the extractor fits the address but gave nothing, as one that
-            # finds no video in the post may
+            # finds no video in the post may, or one on the platform's page
+            # of a post that is not there (a gone marker)
+            if gone:
+                return {'class': 'unavailable', 'status': 0, 'exc': '', 'reason': ''}
             return {'class': 'unsupported', 'status': 0, 'exc': '', 'reason': 'no_result'}
         if info.get('_type') in ('playlist', 'multi_video'):
             return {'set': True, 'entries': [entry(e, ydl) for e in info.get('entries') or [] if e]}

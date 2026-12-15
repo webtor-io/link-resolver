@@ -70,6 +70,30 @@ def engine_with(result):
     return mock.patch.object(driver.yt_dlp, 'YoutubeDL', ydl)
 
 
+def engine_page(page, result):
+    """engine_with, whose extractor first downloads page through the engine's
+    own reading of a page (no network), then returns or raises result."""
+    class ExampleIE(InfoExtractor):
+        IE_NAME = 'examplevideo'
+        _VALID_URL = r'https://video\.example\.org/p/(?P<id>\d+)'
+
+        def _request_webpage(self, url_or_request, video_id, *args, **kwargs):
+            return Response(io.BytesIO(page.encode()), 'https://video.example.org/p/1?embed=1',
+                            {'Content-Type': 'text/html; charset=utf-8'})
+
+        def _real_extract(self, url):
+            self._download_webpage(url, '1')
+            if isinstance(result, BaseException):
+                raise result
+            return result
+
+    def ydl(params):
+        y = REAL_YDL(params)
+        y.add_info_extractor(ExampleIE())
+        return y
+    return mock.patch.object(driver.yt_dlp, 'YoutubeDL', ydl)
+
+
 def wrapped(root, msg='x'):
     """DownloadError over ExtractorError(msg, cause=root), as YoutubeDL raises them."""
     try:
@@ -240,6 +264,32 @@ class DriverTest(unittest.TestCase):
                 self.assertEqual(quiet_extract(REQ), want)
         with engine_with({'id': '1', 'title': 't', 'url': 'https://cdn.example.net/v.mp4', 'ext': 'mp4'}):
             self.assertEqual(quiet_extract(REQ)['entries'][0]['url'], 'https://cdn.example.net/v.mp4')
+
+    def test_gone_marker(self):
+        # A page the engine read holds a gone marker of the rule: the post is
+        # not there, whatever the extractor made of the page.
+        gone = {**REQ, 'gone': ['>Not found<']}
+        missing = '<p class="err">Not found</p>'
+        video = {'id': '1', 'title': 't', 'url': 'https://cdn.example.net/v.mp4', 'ext': 'mp4'}
+        unavailable = {'class': 'unavailable', 'status': 0, 'exc': '', 'reason': ''}
+        cases = [
+            (gone, missing, None, unavailable),
+            (gone, missing, ExtractorError('Unable to extract video'), {**unavailable, 'exc': 'ExtractorError'}),
+            # no marker on the page, or none in the rule: as before
+            (gone, '<div>Not found in this post</div>', None,
+             {'class': 'unsupported', 'status': 0, 'exc': '', 'reason': 'no_result'}),
+            (REQ, missing, None, {'class': 'unsupported', 'status': 0, 'exc': '', 'reason': 'no_result'}),
+            (REQ, missing, ExtractorError('Unable to extract video'),
+             {'class': 'broken', 'status': 0, 'exc': 'ExtractorError', 'reason': ''}),
+        ]
+        for req, page, result, want in cases:
+            with self.subTest(req=req.get('gone'), page=page, result=result), engine_page(page, result):
+                self.assertEqual(quiet_extract(req), want)
+        # a clip the extractor found stands, marker or not
+        with engine_page(missing, video):
+            self.assertEqual(quiet_extract(gone)['entries'][0]['url'], 'https://cdn.example.net/v.mp4')
+        # the engine's reading is its own again after the call
+        self.assertEqual(driver.InfoExtractor._webpage_read_content.__qualname__, 'InfoExtractor._webpage_read_content')
 
     def test_set(self):
         info = {'_type': 'playlist', 'entries': [{'id': 'e1'}, None, {'id': 'e2'}]}

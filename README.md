@@ -38,7 +38,7 @@ one caused the refusal, else 0.
 | Class | When | RPC | Breaker |
 |---|---|---|---|
 | `unsupported` | nothing to extract: the host is in no enabled rule, no extractor of the rule fits, the engine gave nothing, a set of no entries or of 21 and more (a list, not a post), or the extractor says "no video" | both | no |
-| `unavailable` | removed, private or missing: the platform's 404/410, or the extractor says so | both | no |
+| `unavailable` | removed, private or missing: the platform's 404/410, the extractor says so, or a page the engine read holds a `gone` marker of the rule and no clip came of it | both | no |
 | `login` | the post needs a sign-in | both | no |
 | `geo` | closed to our addresses by geography | both | no |
 | `no_format` | no single https file with video and sound of mp4, m4v, mov or webm; for `Locate`, format `fmt` is gone from the post | both | no |
@@ -98,7 +98,8 @@ list read before, with a Warn every 30 s.
 JSON, the key `platforms.json` of the ConfigMap `links`:
 
 ```json
-{"platforms":[{"name":"example","hosts":["example.org"],"extractors":["examplevideo"],"key":"{id}","ua":"honest","secret":["^/c/"],"doors":[],"enabled":true}]}
+{"platforms":[{"name":"example","hosts":["example.org"],"extractors":["examplevideo"],"key":"{id}","ua":"honest","secret":["^/c/"],"doors":[],"enabled":true,
+  "rewrite":[{"path":"^/m/(.+)$","to":"/$1"}],"gone":[">Not found<"]}]}
 ```
 
 | Field | Rule |
@@ -108,7 +109,9 @@ JSON, the key `platforms.json` of the ConfigMap `links`:
 | `extractors` | the engine's extractor names, `^[a-z0-9][a-z0-9.:_-]*$`, no patterns; `generic`, `default`, `all` and `end` are refused |
 | `key` | a template of `{id}`, `{display_id}`, `{channel_id}`, `{uploader_id}` and printable ASCII without spaces, at least one placeholder |
 | `ua` | `honest` (the default, also `""`): `Webtor/1 (+https://webtor.io)`; `default`: the engine's own |
-| `secret` | RE2 patterns over `path?query` of the normalized address; a match is `signed` |
+| `secret` | RE2 patterns over `path?query` of the normalized address; a match is `signed`. They hold for the address as pasted and as rewritten |
+| `rewrite` | optional: `{path, to}` pairs; the first whose RE2 `path` matches the path of the normalized address replaces it with `to` (`$1` for a group, starts with `/`) before the engine reads it. Another form of a post's address is read as the plain one; the host never changes |
+| `gone` | optional: non-empty strings. A page the engine read that holds one says the post is not there: a call without a clip is `unavailable`, not `unsupported` or `broken` |
 | `doors` | read by rest-api: empty is every media door, else only these claims domains |
 | `enabled` | `false` by default: a rule without it is off |
 
@@ -134,7 +137,7 @@ type name of the engine's exception) when `broken`, and `reason` when
 |---|---|
 | `no_rule` | the host is in no enabled rule |
 | `no_extractor` | no extractor of the rule fits the address (a channel or list page under a rule of posts), or the engine says "unsupported url" |
-| `no_result` | the extractor fits but gave nothing, as one does for a post without a video it can read on the post's page |
+| `no_result` | the extractor fits but gave nothing, as one does for a post without a video it can read on the post's page (a page with a `gone` marker of the rule is `unavailable` instead) |
 | `no_video` | the extractor says "no video", "no formats" or "not a video" |
 | `set_size` | a set of no entries or of 21 and more |
 

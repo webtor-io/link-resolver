@@ -30,7 +30,8 @@ type engineRequest struct {
 	Extractors []string `json:"extractors"` // names as the rule lists them; the driver escapes them
 	UA         string   `json:"ua"`         // "honest" | "default"
 	Proxy      string   `json:"proxy"`
-	Fmt        string   `json:"fmt"` // "": Resolve's selector; else Locate's format_id
+	Fmt        string   `json:"fmt"`            // "": Resolve's selector; else Locate's format_id
+	Gone       []string `json:"gone,omitempty"` // the rule's markers of a post that is not there
 }
 
 // engineEntry is one record of the post as the engine gave it.
