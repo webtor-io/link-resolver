@@ -110,6 +110,7 @@ func TestRewritePage(t *testing.T) {
 		{Path: "^/m/([^/]+/[0-9]+)/?$", To: "/$1"},
 		{Path: "^/m/", To: "/other/"},
 		{Path: "^/x$", To: "//evil.example/y"},
+		{Path: "^/d/(.+)$", To: "/x/../$1"},
 	}}
 	for addr, want := range map[string]string{
 		"https://example.org/m/chan/12":      "https://example.org/chan/12",
@@ -119,6 +120,7 @@ func TestRewritePage(t *testing.T) {
 		"https://example.org/p?s=/m/chan/12": "https://example.org/p?s=/m/chan/12", // the path only
 		"https://example.org":                "https://example.org",
 		"https://example.org/x":              "https://example.org//evil.example/y", // the host stays
+		"https://example.org/d/chan/12":      "https://example.org/chan/12",         // in normal form again
 	} {
 		if got := rewritePage(rule, addr); got != want {
 			t.Errorf("%q: %q, want %q", addr, got, want)

@@ -538,6 +538,14 @@ func TestResolveRewrite(t *testing.T) {
 	if q := f.requests()[1]; q.URL != "https://video.example.org/m/abc123" || q.Gone != nil {
 		t.Errorf("engine request %+v", q)
 	}
+
+	// the breaker's page (ruling R21) is the address the engine read, so
+	// both forms of one post are one page
+	s = newResolver(testPlatforms(t, pre), answer(engineReply{Class: classRefused, Status: 403, Exc: "HTTPError"}).run, filteredDial)
+	wantRefusal(t, resolve(t, s, &lrp.ResolveRequest{Url: "https://example.com/m/chan/12"}), classRefused, 403)
+	if pages := s.guard.refusals["pre"]; len(pages) != 1 || pages["/chan/12"].IsZero() {
+		t.Errorf("refused pages %v, want /chan/12", pages)
+	}
 }
 
 func TestResolveSecretWebpage(t *testing.T) { // ruling S3: the engine's page is not the clip's when secret
