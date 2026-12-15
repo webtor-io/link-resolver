@@ -148,6 +148,13 @@ func TestRuleValidation(t *testing.T) {
 		{"key", "{id", "key"},
 		{"ua", "browser", "ua"},
 		{"secret", []string{"("}, "secret"},
+		{"rewrite", []Rewrite{{Path: "(", To: "/$1"}}, "rewrite"},
+		{"rewrite", []Rewrite{{Path: "", To: "/"}}, "rewrite"},
+		{"rewrite", []Rewrite{{Path: "^/m/(.+)$", To: "$1"}}, "rewrite"},
+		{"rewrite", []Rewrite{{Path: "^/m/(.+)$", To: "/$1"}, {Path: "^/t/", To: ""}}, "rewrite"},
+		{"rewrite", "^/m/", "json"},
+		{"gone", []string{"Not found", ""}, "gone"},
+		{"gone", "Not found", "json"},
 		{"hosts", "example.org", "json"},
 	} {
 		name := c.key + "=" + mustJSON(t, c.value)
@@ -192,6 +199,13 @@ func TestRuleValidation(t *testing.T) {
 	f, _, _ = open(t, list(with(t, "build", true)))
 	if _, ok := f.Match("example.org"); !ok {
 		t.Error("an unknown field skips the rule")
+	}
+
+	f, _, _ = open(t, list(`{"name":"example","hosts":["example.org"],"extractors":["examplevideo"],"key":"{id}","enabled":true,`+
+		`"rewrite":[{"path":"^/m/(.+)$","to":"/$1"}],"gone":["Not found"]}`))
+	if r, ok := f.Match("example.org"); !ok || !slices.Equal(r.Rewrite, []Rewrite{{Path: "^/m/(.+)$", To: "/$1"}}) ||
+		!slices.Equal(r.Gone, []string{"Not found"}) {
+		t.Errorf("a rule with rewrite and gone: %+v, %v", r, ok)
 	}
 
 	// Ruling R8: an extractor name may hold a dot.

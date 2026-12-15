@@ -7,7 +7,8 @@
 // The file is {"platforms":[rule, ...]}, a rule is
 //
 //	{"name":"example","hosts":["example.org"],"extractors":["examplevideo"],
-//	 "key":"{id}","ua":"honest","secret":["^/c/"],"doors":[],"enabled":true}
+//	 "key":"{id}","ua":"honest","secret":["^/c/"],"doors":[],"enabled":true,
+//	 "rewrite":[{"path":"^/m/(.+)$","to":"/$1"}],"gone":[">Not found<"]}
 //
 // Its fields:
 //
@@ -23,6 +24,14 @@
 //   - ua: "" or "honest" (HonestUA), or "default" (the engine's own);
 //   - secret: RE2 patterns on path?query of the post address that mark it
 //     signed;
+//   - rewrite: optional; the first whose RE2 pattern path matches the path
+//     of the post address replaces it with to ($1 for a group), which starts
+//     with "/", before the engine reads the address: another form of the
+//     post's address read as the plain one;
+//   - gone: optional, non-empty strings; the post's own page (read from the
+//     host and path of the address, after redirects) holding one says the
+//     post is not there, and a call with no clip, unsupported or broken is
+//     unavailable; every other class stands;
 //   - doors: the claims domains the rule serves, all when empty;
 //   - enabled: a rule without true is off.
 //
@@ -54,14 +63,22 @@ const HonestUA = "Webtor/1 (+https://webtor.io)"
 
 // Rule is one platform of the list.
 type Rule struct {
-	Name       string   `json:"name"`
-	Hosts      []string `json:"hosts"`
-	Extractors []string `json:"extractors"`
-	Key        string   `json:"key"`
-	UA         string   `json:"ua"`
-	Secret     []string `json:"secret"`
-	Doors      []string `json:"doors"`
-	Enabled    bool     `json:"enabled"`
+	Name       string    `json:"name"`
+	Hosts      []string  `json:"hosts"`
+	Extractors []string  `json:"extractors"`
+	Key        string    `json:"key"`
+	UA         string    `json:"ua"`
+	Secret     []string  `json:"secret"`
+	Doors      []string  `json:"doors"`
+	Enabled    bool      `json:"enabled"`
+	Rewrite    []Rewrite `json:"rewrite"`
+	Gone       []string  `json:"gone"`
+}
+
+// Rewrite is one path rewrite of a rule: RE2 Path, replacement To.
+type Rewrite struct {
+	Path string `json:"path"`
+	To   string `json:"to"`
 }
 
 // File is the platform list file, read again every Reload, so an edit
@@ -236,6 +253,13 @@ func invalid(r Rule, names map[string]bool) string {
 		return "ua"
 	case slices.ContainsFunc(r.Secret, func(s string) bool { _, err := regexp.Compile(s); return err != nil }):
 		return "secret"
+	case slices.ContainsFunc(r.Rewrite, func(w Rewrite) bool {
+		_, err := regexp.Compile(w.Path)
+		return err != nil || w.Path == "" || !strings.HasPrefix(w.To, "/")
+	}):
+		return "rewrite"
+	case slices.Contains(r.Gone, ""):
+		return "gone"
 	}
 	return ""
 }

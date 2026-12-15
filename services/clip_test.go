@@ -105,6 +105,32 @@ func TestClipPageOffRule(t *testing.T) { // Review Focus 3
 	}
 }
 
+func TestRewritePage(t *testing.T) {
+	rule := platforms.Rule{Rewrite: []platforms.Rewrite{
+		{Path: "^/m/([^/]+/[0-9]+)/?$", To: "/$1"},
+		{Path: "^/m/", To: "/other/"},
+		{Path: "^/x$", To: "//evil.example/y"},
+		{Path: "^/d/(.+)$", To: "/x/../$1"},
+	}}
+	for addr, want := range map[string]string{
+		"https://example.org/m/chan/12":      "https://example.org/chan/12",
+		"https://example.org/m/chan/12/?t=1": "https://example.org/chan/12?t=1",
+		"https://example.org/m/chan":         "https://example.org/other/chan", // the first that matches
+		"https://example.org/chan/12":        "https://example.org/chan/12",
+		"https://example.org/p?s=/m/chan/12": "https://example.org/p?s=/m/chan/12", // the path only
+		"https://example.org":                "https://example.org",
+		"https://example.org/x":              "https://example.org//evil.example/y", // the host stays
+		"https://example.org/d/chan/12":      "https://example.org/chan/12",         // in normal form again
+	} {
+		if got := rewritePage(rule, addr); got != want {
+			t.Errorf("%q: %q, want %q", addr, got, want)
+		}
+	}
+	if got := rewritePage(platforms.Rule{}, "https://example.org/m/chan/12"); got != "https://example.org/m/chan/12" {
+		t.Errorf("no rewrite: %q", got)
+	}
+}
+
 const fpABC = "53dff1494e925cbbd0fde98aa217f8f217611de69253f53d6fc9a488e25a765a"
 
 // clipDescriptor is the descriptor rest-api writes of c (contract §2.8).

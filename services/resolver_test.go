@@ -510,6 +510,44 @@ func TestSecretPageFailsClosed(t *testing.T) {
 	}
 }
 
+// A rule's rewrite: the engine reads the plain form of the post's address,
+// the secret patterns hold for both forms, and the gone markers go to the
+// engine.
+func TestResolveRewrite(t *testing.T) {
+	const pre = `{"name":"pre","hosts":["example.com"],"extractors":["prevideo"],"key":"{id}","secret":["^/c/"],` +
+		`"rewrite":[{"path":"^/m/(.+)$","to":"/$1"}],"gone":["Not found"],"enabled":true}`
+	f := answer(engineReply{Entries: []engineEntry{clipEntry()}})
+	s := newResolver(testPlatforms(t, pre), f.run, filteredDial)
+	s.edges, _ = edgeClientFor(t, map[string]http.Handler{"cdn.example.net": cdnFiles()})
+
+	// the entry's page is on no host of the rule: the clip's is the address the engine read
+	r := resolve(t, s, &lrp.ResolveRequest{Url: "https://example.com/m/chan/12?t=1"})
+	if p := r.GetClip().GetPage(); p != "https://example.com/chan/12?t=1" {
+		t.Errorf("clip page %q, reply %v", p, r)
+	}
+	reqs := f.requests()
+	if len(reqs) != 1 || reqs[0].URL != "https://example.com/chan/12?t=1" || !slices.Equal(reqs[0].Gone, []string{"Not found"}) {
+		t.Fatalf("engine requests %+v", reqs)
+	}
+	wantRefusal(t, resolve(t, s, &lrp.ResolveRequest{Url: "https://example.com/m/c/1/2"}), classSigned, 0)
+	if n := len(f.requests()); n != 1 {
+		t.Errorf("the engine read a secret page: %d requests", n)
+	}
+	// a rule without rewrite or gone: the address as pasted, no markers
+	resolve(t, s, &lrp.ResolveRequest{Url: "https://video.example.org/m/abc123"})
+	if q := f.requests()[1]; q.URL != "https://video.example.org/m/abc123" || q.Gone != nil {
+		t.Errorf("engine request %+v", q)
+	}
+
+	// the breaker's page (ruling R21) is the address the engine read, so
+	// both forms of one post are one page
+	s = newResolver(testPlatforms(t, pre), answer(engineReply{Class: classRefused, Status: 403, Exc: "HTTPError"}).run, filteredDial)
+	wantRefusal(t, resolve(t, s, &lrp.ResolveRequest{Url: "https://example.com/m/chan/12"}), classRefused, 403)
+	if pages := s.guard.refusals["pre"]; len(pages) != 1 || pages["/chan/12"].IsZero() {
+		t.Errorf("refused pages %v, want /chan/12", pages)
+	}
+}
+
 func TestResolveSecretWebpage(t *testing.T) { // ruling S3: the engine's page is not the clip's when secret
 	s, _ := testResolver(t, answer(with(func(e *engineEntry) { e.WebpageURL = "https://video.example.org/c/9" })), cdnFiles())
 	const u = "https://video.example.org/p/abc123"

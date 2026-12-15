@@ -152,6 +152,34 @@ func secretPage(rule platforms.Rule, addr string) bool {
 	return false
 }
 
+// rewritePage is addr, an address in normal form, with its path rewritten by
+// the first rewrite of rule whose pattern matches it, in normal form again;
+// addr when none matches or the result is no address. Only the path changes:
+// a replacement starts with "/", so the host stays.
+func rewritePage(rule platforms.Rule, addr string) string {
+	u, err := url.Parse(addr)
+	if err != nil {
+		return addr
+	}
+	base := u.Scheme + "://" + u.Host
+	path, query, hasQuery := strings.Cut(strings.TrimPrefix(addr, base), "?")
+	for _, w := range rule.Rewrite {
+		re, err := regexp.Compile(w.Path)
+		if err != nil || !re.MatchString(path) {
+			continue
+		}
+		out := base + re.ReplaceAllString(path, w.To)
+		if hasQuery {
+			out += "?" + query
+		}
+		if p, err := links.Normalize(out); err == nil {
+			return p
+		}
+		return addr
+	}
+	return addr
+}
+
 // clipPage is the entry's page when it is an https address on a host of the
 // rule and not a secret page of it; else the request's, over https, as
 // links.Verify asks of a clip's page (Review Focus 3: an embedded clip of

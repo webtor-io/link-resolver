@@ -189,7 +189,7 @@ func (s *Resolver) extract(ctx context.Context, rule platforms.Rule, addr, fmtID
 	if rule.UA == "default" {
 		ua = "default"
 	}
-	r := s.run(ctx, engineRequest{URL: addr, Extractors: rule.Extractors, UA: ua, Proxy: p.URL(), Fmt: fmtID})
+	r := s.run(ctx, engineRequest{URL: addr, Extractors: rule.Extractors, UA: ua, Proxy: p.URL(), Fmt: fmtID, Gone: rule.Gone})
 	if r.Class != "" && p.Refused() {
 		r.Class, r.Status = classLocal, 0
 	}
@@ -238,9 +238,14 @@ func (s *Resolver) resolve(ctx context.Context, r *lrp.ResolveRequest, c *call) 
 		return resolveRefusal(classUnsupported, 0), nil
 	}
 	c.plat = rule.Name
-	if secretPage(rule, norm) {
+	// The secret patterns hold for the address as pasted and as the engine
+	// will read it.
+	page := rewritePage(rule, norm)
+	if secretPage(rule, norm) || secretPage(rule, page) {
 		return resolveRefusal(classSigned, 0), nil
 	}
+	norm = page
+	u, _ = url.Parse(norm)
 	release, err := s.admit(rule.Name)
 	if err != nil {
 		return nil, err
